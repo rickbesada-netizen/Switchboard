@@ -106,7 +106,7 @@ function renderRail() {
     + `<button class="rail-item ${cur === 'tag:__hidden' ? 'on' : ''}" data-k="tag:__hidden" data-drop="__hidden"><span class="ico">🔒</span><span class="lbl">Hidden</span>${hiddenUnread && S.hiddenUnlocked ? `<span class="cnt">${hiddenUnread}</span>` : ''}</button>`;
   const st = S.stack.status;
   const accs = S.st.accounts || [];
-  const bad = accs.filter((a) => a.status && a.status.logins && a.status.logins.some((l) => /BAD_CREDENTIALS|UNKNOWN_ERROR/.test(l.state))).length;
+  const bad = accs.filter((a) => a.status && a.status.online && a.status.logins && (!a.status.logins.length || a.status.logins.some((l) => /BAD_CREDENTIALS|LOGGED_OUT|UNKNOWN_ERROR/.test(l.state)))).length;
   const txt = st !== 'running' ? 'Starting...' : bad ? `${bad} account${bad > 1 ? 's' : ''} need attention` : accs.length ? 'All accounts running' : 'Ready';
   const e = $('#engineStatus');
   e.className = 'engine ' + (st === 'running' && bad ? 'error' : st);
@@ -706,6 +706,17 @@ function accState(a) {
 }
 function panelAccounts() {
   const accs = S.st.accounts || [];
+  if (REMOTE && S.st.server) {
+    return `<h1>Accounts</h1><div class="sub">These run on your Switchboard server, day and night.</div>
+      <div class="card"><h3>Connected</h3>${accs.map((a) => `<div class="acc">${avatarHtml(a.label, null, a.network, 34)}<div class="info"><b>${esc(a.label)}</b><span class="small">${esc(netLabel(a.network))}</span><div>${accState(a)}</div></div>
+        <div class="btns"><button class="primary" data-login="${a.id}">${a.status && a.status.logins.length ? 'Re-login' : 'Log in'}</button><button class="ghost-btn" data-logs="${a.id}">Log</button></div></div>`).join('') || '<div class="small">No accounts yet.</div>'}
+        <div class="btns" style="margin-top:12px"><button class="ghost-btn" id="refreshAcc">Refresh status</button><button class="ghost-btn" id="bootBtn">Reconnect all</button></div></div>
+      <div class="card"><h3>Add an account</h3>
+        <label class="field"><span>App</span><select id="aNet">${Object.entries(NETS()).map(([k, n]) => `<option value="${k}">${esc(n.label)}</option>`).join('')}</select></label>
+        <label class="field"><span>Name (for you)</span><input id="aLabel" placeholder="e.g. Bella's Bakery IG"></label>
+        <label class="field"><span>Proxy (recommended)</span><input id="aProxy" placeholder="http://user:pass@host:port or socks5://..."></label>
+        <button class="primary" id="addAcc">Add and log in</button></div>`;
+  }
   if (REMOTE) {
     return `<h1>Accounts</h1><div class="sub">Accounts run on your PC. Add accounts and log them in there.</div>
       <div class="card">${accs.map((a) => `<div class="acc">${avatarHtml(a.label, null, a.network, 34)}<div class="info"><b>${esc(a.label)}</b><span class="small">${esc(netLabel(a.network))}</span><div>${accState(a)}</div></div></div>`).join('') || '<div class="small">No accounts yet.</div>'}</div>`;
@@ -1210,6 +1221,14 @@ function editAccount(id) {
 let loginCtx = null;
 function loginFlow(accId, opts) {
   const a = account(accId);
+  if (REMOTE && S.st.server && a && !opts) {
+    if (a.network !== 'whatsapp') return pasteCookies(accId);
+    modal(`<h2>Log in: ${esc(a.label)}</h2><p class="small">If WhatsApp is on this phone, use a code. If it's on another phone, scan a QR code with it.</p>
+      <div class="modal-foot"><button class="ghost-btn" id="waQr">Show QR code</button><button class="primary" id="waCode">Use a code</button></div>`);
+    $('#waCode').onclick = () => loginFlow(accId, { flowId: 'phone' });
+    $('#waQr').onclick = () => loginFlow(accId, { flowId: 'qr' });
+    return;
+  }
   loginCtx = { accId };
   modal(`<h2>Log in: ${esc(a ? a.label : '')}</h2><div id="lBody"><p><span class="spinner"></span> Starting...</p></div><div class="modal-foot" id="lFoot"><button class="ghost-btn" data-close>Close</button></div>`);
   call('loginAccount', accId, opts || {}).then(async () => {
@@ -1220,7 +1239,8 @@ function loginFlow(accId, opts) {
   }).catch((e) => {
     if (!$('#lBody')) return;
     const net = a && a.network;
-    $('#lBody').innerHTML = `<div class="notice">${esc(e.message)}</div>`;
+    const dropped = REMOTE && /was lost|in time/.test(e.message); // e.g. while switching to WhatsApp to type the code
+    $('#lBody').innerHTML = `<div class="notice">${esc(dropped ? 'The connection dropped for a moment. If you already approved the login, it still goes through: close this and check the account in a minute.' : e.message)}</div>`;
     $('#lFoot').innerHTML = `${net !== 'whatsapp' ? '<button class="ghost-btn" id="lPaste">Paste cookies instead</button>' : ''}<button class="ghost-btn" id="lLog">Log</button><button class="primary" id="lRetry">Try again</button><button class="ghost-btn" data-close>Close</button>`;
     $('#lRetry').onclick = () => loginFlow(accId, opts);
     $('#lLog').onclick = async () => logModal('Account log', await call('accountLogs', accId));
@@ -1240,7 +1260,7 @@ window.sb.on('login-step', (s) => {
   if (!loginCtx || s.accId !== loginCtx.accId || !$('#lBody')) return;
   const ins = s.instructions ? `<p class="small">${esc(s.instructions)}</p>` : '';
   if (s.qr) $('#lBody').innerHTML = `<p>Open WhatsApp on your phone → <b>Settings → Linked devices → Link a device</b>, then scan:</p><img class="qrimg" src="${s.qr}">${ins}<p class="small"><span class="spinner"></span> Waiting for scan... the code refreshes by itself.</p>`;
-  else if (s.code) $('#lBody').innerHTML = `${ins}<div class="code">${esc(s.code)}</div><p class="small"><span class="spinner"></span> Waiting...</p>`;
+  else if (s.code) $('#lBody').innerHTML = `${ins || '<p>In WhatsApp, open <b>Settings → Linked devices → Link a device → Link with phone number instead</b>, then type this code:</p>'}<div class="code">${esc(s.code)}</div><p class="small"><span class="spinner"></span> Waiting...</p>`;
   else if (s.text) $('#lBody').innerHTML = `<p><span class="spinner"></span> ${esc(s.text)}</p>`;
 });
 window.sb.on('login-ask', (q) => {

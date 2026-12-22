@@ -17,8 +17,11 @@ const BLOCKED = new Set([
   'remoteInfo', 'remoteEnable', 'remoteNewPairing', 'remoteRevoke', 'tricksterProfiles', 'boot',
   'cloudSignIn', 'cloudCreateAccount', 'cloudSignOut', 'cloudSetPriorities', 'cloudRemoveDevice', 'cloudMakeHost', 'viewerSession',
 ]);
+// A server has no screen or keyboard, so there the phone (or another PC) is where accounts are logged in
+const SERVER_ALLOWED = new Set(['loginAccount', 'loginAnswer', 'addAccount', 'restartEngines']);
+const isBlocked = (ch) => BLOCKED.has(ch) && !(process.env.SB_SERVER && SERVER_ALLOWED.has(ch));
 // Events the phone doesn't need
-const QUIET_EVENTS = new Set(['log', 'login-step', 'login-ask', 'update']);
+const QUIET_EVENTS = new Set(process.env.SB_SERVER ? ['log', 'update'] : ['log', 'login-step', 'login-ask', 'update']);
 
 const STATIC = {
   '/styles.css': ['renderer/styles.css', 'text/css'],
@@ -180,7 +183,7 @@ class Remote {
 
   // Runs an action for a phone / other PC (direct or via the relay)
   async run(ch, args) {
-    if (BLOCKED.has(ch)) throw new Error('Do this on the PC that runs your accounts.');
+    if (isBlocked(ch)) throw new Error('Do this on the PC that runs your accounts.');
     const fn = this.handlers.get(ch);
     if (!fn) throw new Error('Unknown action');
     return fn(...args);

@@ -77,7 +77,7 @@
   window.sb = {
     call: (ch, ...args) => new Promise((resolve, reject) => {
       const id = nextId++;
-      const long = ch === 'socialPost' || ch === 'sendFilePaths';
+      const long = ['socialPost', 'sendFilePaths', 'loginAccount', 'addAccount'].includes(ch);
       const timer = setTimeout(() => {
         if (!pending.has(id)) return;
         pending.delete(id);

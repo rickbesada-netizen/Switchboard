@@ -14,6 +14,7 @@ const C = require('./cloud-config');
 
 const LEASE = 90; // seconds
 const TICK = Number(process.env.SB_CLOUD_TICK) || 20000;
+const KEEPALIVE = Number(process.env.SB_CLOUD_KEEPALIVE) || 25000; // must stay well under LEASE
 const PART = 45 * 1024 * 1024; // storage parts stay under the 50 MB limit
 const RELAY_CHUNK = 180 * 1024;
 
@@ -201,7 +202,27 @@ class Cloud extends EventEmitter {
   start() {
     if (this.timer || !this.signedIn) return;
     this.tick().catch((e) => this.log('Cloud: ' + e.message));
-    this.timer = setInterval(() => this.tick().catch((e) => this.log('Cloud: ' + e.message)), TICK);
+    this.timer = setInterval(() => { this.checkStuck(); this.tick().catch((e) => this.log('Cloud: ' + e.message)); }, TICK);
+  }
+  // On the server nobody is there to restart a check-in that never came back (e.g. a connection that
+  // silently died), and phones would show "PC offline" until then. Exit, and systemd starts it again.
+  checkStuck() {
+    if (!process.env.SB_SERVER || !this.busy || !this.tickStarted) return;
+    const limit = this.longJob ? 30 * 60000 : 5 * 60000; // backups and handovers may take a while
+    if (Date.now() - this.tickStarted < limit) return;
+    this.log('Online check-in got stuck. Restarting the server.');
+    process.exit(1);
+  }
+  // Backups can take longer than the lease. Keep checking in meanwhile, so phones don't see this PC as offline.
+  async backupWhileOnline() {
+    const beat = setInterval(() => {
+      Promise.all([
+        this.sb.from('devices').update({ last_seen: new Date().toISOString() }).eq('id', this.deviceId),
+        this.sb.rpc('claim_host', { dev: this.deviceId, lease_seconds: LEASE }),
+      ]).catch(() => {});
+    }, KEEPALIVE);
+    this.longJob = true;
+    try { return await this.snapshot(false); } finally { clearInterval(beat); this.longJob = false; }
   }
   stop() {
     clearInterval(this.timer);
@@ -220,6 +241,7 @@ class Cloud extends EventEmitter {
   async tick(force) {
     if (this.busy || !this.signedIn) return;
     this.busy = true;
+    this.tickStarted = Date.now();
     try {
       await this.ensureDevice();
       await this.sb.from('devices').update({ last_seen: new Date().toISOString(), addresses: this.hooks.addresses(), version: this.version }).eq('id', this.deviceId);
@@ -243,7 +265,7 @@ class Cloud extends EventEmitter {
         // Hand over automatically to a higher-priority PC that is online
         const better = devs.filter((d) => d.kind === 'pc' && d.online && !d.me && d.priority < me.priority).sort((a, b) => a.priority - b.priority)[0];
         if (better) return await this.handoff(better.id);
-        if (now - this.lastSnapshot > 10 * 60000 && this.hooks.isDirty()) await this.snapshot(false).catch((e) => this.log('Cloud backup failed: ' + e.message));
+        if (now - this.lastSnapshot > 10 * 60000 && this.hooks.isDirty()) await this.backupWhileOnline().catch((e) => this.log('Cloud backup failed: ' + e.message));
         this.ensureRelay();
         return;
       }
@@ -282,12 +304,14 @@ class Cloud extends EventEmitter {
       this.setRole('viewer');
     } finally {
       this.busy = false;
+      this.longJob = false;
     }
   }
 
   // ------------------------------------------------------------ handover + snapshots
   async handoff(toDevice) {
     this.log('Handing accounts over to another PC...');
+    this.longJob = true;
     this.emit('handoff', 'start');
     await this.hooks.prepareHandoff(); // stops engines, flushes everything
     const snap = await this.snapshot(true);
@@ -371,6 +395,7 @@ class Cloud extends EventEmitter {
     if (!st.snapshot_id || st.snapshot_id === this.cfg.cloud.appliedSnapshot) return;
     if (st.snapshot_by === this.deviceId && this.cfg.cloud.appliedSnapshot) return;
     this.log('Downloading your accounts and chats from the last host PC...');
+    this.longJob = true;
     this.emit('handoff', 'restore');
     const chunks = [];
     for (let i = 0; i < (st.snapshot_parts || 1); i++) {

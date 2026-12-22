@@ -52,7 +52,8 @@ So your accounts stay connected when your PCs are off, run Switchboard on a free
 3. It goes to the top of your PC list, so it takes over your accounts from whichever PC has them (encrypted handover, same as between PCs). Your PCs and phone connect to it through your private relay.
 
 It checks for a new version every hour and updates itself. Logs: `journalctl -u switchboard -f`. Sign in again: `sudo switchboard-signin`.
-- To add a Messenger or Instagram account (which needs a login window), paste its cookies, or press *Run accounts on this PC* on your laptop, add it there, and the server takes everything back afterwards. WhatsApp QR codes work from any device.
+- Add accounts and log them back in from your phone under *Accounts*. WhatsApp links with a code (or a QR code on another screen). Messenger and Instagram need a login window, so paste their cookies, or press *Run accounts on this PC* on your laptop, add the account there, and the server takes everything back afterwards.
+- It looks after itself: it starts again after a crash or restart, and reconnects an account that has been disconnected for 10 minutes. An account that was logged out shows *needs attention* and has to be logged in again.
 - Meta is more suspicious of logins from data-centre addresses, so give every account a proxy (WhatsApp included).
 
 ## How it works

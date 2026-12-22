@@ -162,6 +162,7 @@ function state() {
     settings: publicSettings(),
     setupDone: cfg.setupDone,
     stackStatus: engineStatus,
+    server: !!process.env.SB_SERVER,
     networks: NETWORKS,
     accounts: cfg.accounts.map(publicAccount),
     rooms: Object.values(store.rooms).map(summary).filter((s) => !s.hidden),
@@ -253,6 +254,24 @@ async function refreshAccount(acc) {
     accStatus[acc.id] = { online: false, logins: [], error: e.message };
   }
   send('accounts', cfg.accounts.map(publicAccount));
+}
+
+// The bridge gives up reconnecting after a number of failed tries. Restart an account that has been
+// disconnected for 10 minutes (at most every 30), so it recovers by itself and catches up on messages.
+// Accounts that were logged out are left alone: only logging in again helps those.
+const downSince = {};
+const revivedAt = {};
+async function reviveAccount(acc, now = Date.now()) {
+  const st = accStatus[acc.id];
+  const l = st && st.logins && st.logins[0];
+  if (!l || !/UNKNOWN_ERROR|TRANSIENT_DISCONNECT|CONNECTING/.test(l.state)) { delete downSince[acc.id]; return false; }
+  if (!downSince[acc.id]) downSince[acc.id] = now;
+  if (now - downSince[acc.id] < 10 * 60000 || now - (revivedAt[acc.id] || 0) < 30 * 60000) return false;
+  revivedAt[acc.id] = now;
+  delete downSince[acc.id];
+  log(`${acc.label}: disconnected for a while (${l.state.toLowerCase().replace(/_/g, ' ')}), reconnecting`);
+  await engine.restartAccount(acc);
+  return true;
 }
 
 // ---------------------------------------------------------------- incoming events
@@ -1083,7 +1102,10 @@ app.whenReady().then(async () => {
   remote = new Remote({ cfg, handlers, mediaFile: (mxc) => engine.mediaFile(mxc), log, root: __dirname, cloud, onChange: () => { if (win && !win.isDestroyed()) win.webContents.send('remote-info', remote.info()); } });
   if (cfg.settings.phoneAccess) remote.start();
   startScheduler();
-  setInterval(() => { if (role === 'host') for (const a of cfg.accounts) refreshAccount(a).catch(() => {}); }, 120000);
+  setInterval(() => {
+    if (role !== 'host') return;
+    for (const a of cfg.accounts) refreshAccount(a).then(() => reviveAccount(a)).catch(() => {});
+  }, 120000);
 
   if (await cloud.init()) {
     // Signed in: the account decides which PC runs the accounts. Wait for that before starting them.
