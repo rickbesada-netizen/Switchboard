@@ -9,10 +9,16 @@ import java.net.URI
  */
 object FacebookRules {
     const val PATHS =
-        "^/(marketplace|groups|commerce)(/|$)" +
+        "^/(marketplace|groups(_[a-z_]+)?|bookmarks/groups|commerce)(/|$)" +
             "|^/(photo|photos|photo\\.php|story\\.php|permalink\\.php|composer|media/set|search/groups|share/g|messages/t)(/|$)" +
             "|^/(login|login\\.php|logout\\.php|checkpoint|recover|two_step_verification|two_factor|auth_platform|confirmemail\\.php|cookie|privacy/consent|privacy/policy|consent|help)(/|$)"
+    /**
+     * Logged out there is no feed to keep away from, and Facebook sends people through all sorts of addresses
+     * on the way to its login form. So only these are refused until then.
+     */
+    const val OUT = "^/(reels?|watch|stories|videos?|live|gaming)(/|$)"
     private val allowed = Regex(PATHS)
+    private val outBlocked = Regex(OUT)
 
     enum class Verdict { SHOW, HOME, OUTSIDE, BLOCK }
 
@@ -26,9 +32,8 @@ object FacebookRules {
             return if (host.endsWith("messenger.com") || host == "m.me" || host.endsWith("instagram.com")) Verdict.BLOCK else Verdict.OUTSIDE
         }
         val path = (u.path ?: "").ifEmpty { "/" }
+        if (!loggedIn) return if (outBlocked.containsMatchIn(path)) Verdict.BLOCK else Verdict.SHOW
         if (allowed.containsMatchIn(path)) return Verdict.SHOW
-        // the front page is the login form while logged out, and the feed afterwards
-        if (path == "/" || path == "/home.php") return if (loggedIn) Verdict.HOME else Verdict.SHOW
-        return Verdict.BLOCK
+        return if (path == "/" || path == "/home.php") Verdict.HOME else Verdict.BLOCK
     }
 }

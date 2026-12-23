@@ -52,13 +52,26 @@ class FacebookActivity : AppCompatActivity() {
     }
 
     private fun home() = "$SITE/$tab/"
+    /** Logged out, go to the login form first; Facebook then continues to the chosen part */
+    private fun start() = if (loggedIn()) home() else "https://m.facebook.com/login/?next=" + Uri.encode(home())
+    private var bounces = 0
+    private var bouncedAt = 0L
+    /** Back to the open part, but never round in circles */
+    private fun bounce(url: String?) {
+        val now = System.currentTimeMillis()
+        bounces = if (now - bouncedAt < 8000) bounces + 1 else 1
+        bouncedAt = now
+        Uri.parse(url ?: "").path?.takeIf { it.length > 1 }?.let { toast("Blocked: ${it.take(40)}") }
+        web.stopLoading()
+        if (bounces <= 3) web.post { web.loadUrl(start()) }
+    }
     private fun loggedIn() = CookieManager.getInstance().getCookie(SITE)?.contains(Regex("(^|;\\s*)c_user=\\d")) == true
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
     private fun open(name: String) {
         tab = if (name in TABS) name else "marketplace"
         paint()
-        web.loadUrl(home())
+        web.loadUrl(start())
     }
     private fun paint() {
         for ((name, b) in buttons) {
@@ -71,7 +84,7 @@ class FacebookActivity : AppCompatActivity() {
     private fun script(): String =
         resources.openRawResource(R.raw.fbguard).bufferedReader().use { it.readText() }
             .replace("__PATHS__", JSONObject.quote(FacebookRules.PATHS))
-            .replace("__HOME__", JSONObject.quote("$SITE/marketplace/"))
+            .replace("__OUT__", JSONObject.quote(FacebookRules.OUT))
 
     /** True when the page may load here; otherwise it has been dealt with */
     private fun allow(url: String?): Boolean = when (FacebookRules.check(url, loggedIn())) {
@@ -81,7 +94,7 @@ class FacebookActivity : AppCompatActivity() {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (_: Exception) {}
             false
         }
-        FacebookRules.Verdict.BLOCK -> { toast("Only Marketplace and Groups are open here"); false }
+        FacebookRules.Verdict.BLOCK -> { toast("Blocked: ${Uri.parse(url).let { u -> u.path?.takeIf { it.length > 1 } ?: u.scheme }?.take(40)}"); false }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -136,13 +149,16 @@ class FacebookActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 // arrives here without being asked first after a form (such as the login) was sent
                 if (FacebookRules.check(url, loggedIn()) != FacebookRules.Verdict.SHOW) {
-                    view.stopLoading()
-                    view.post { view.loadUrl(home()) }
+                    bounce(url)
                     return
                 }
                 if (!early) view.evaluateJavascript(guard, null)
             }
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                // second check, in case the script inside the page missed a change of address
+                view.postDelayed({
+                    if (!isDestroyed && FacebookRules.check(view.url, loggedIn()) != FacebookRules.Verdict.SHOW) bounce(view.url)
+                }, 1200)
                 val path = Uri.parse(url).path ?: return
                 TABS.keys.firstOrNull { path == "/$it" || path.startsWith("/$it/") }?.let { if (it != tab) { tab = it; paint() } }
             }
@@ -180,7 +196,7 @@ class FacebookActivity : AppCompatActivity() {
     private fun askLogout() {
         AlertDialog.Builder(this).setTitle("Log out of Facebook here?")
             .setMessage("This only affects Marketplace and Groups. Your Messenger account in Switchboard stays connected.")
-            .setPositiveButton("Log out") { _, _ -> CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush(); web.clearHistory(); web.loadUrl(home()) } }
+            .setPositiveButton("Log out") { _, _ -> CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush(); web.clearHistory(); web.loadUrl(start()) } }
             .setNegativeButton("Cancel", null).show()
     }
 
