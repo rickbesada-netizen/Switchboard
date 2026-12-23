@@ -58,6 +58,14 @@ class MainActivity : AppCompatActivity() {
             Prefs.clear(this@MainActivity)
             runOnUiThread { stopService(Intent(this@MainActivity, SyncService::class.java)) }
         }
+        /** Opens the site's own login page; the result comes back through window.__sbLogin */
+        @JavascriptInterface fun openLogin(network: String) {
+            runOnUiThread {
+                LoginDialog(this@MainActivity, network) { cookies ->
+                    web.evaluateJavascript("window.__sbLogin && window.__sbLogin(${JSONObject.quote(cookies ?: "")})", null)
+                }.show()
+            }
+        }
         @JavascriptInterface fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
     }
 

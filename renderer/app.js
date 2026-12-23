@@ -1222,7 +1222,7 @@ let loginCtx = null;
 function loginFlow(accId, opts) {
   const a = account(accId);
   if (REMOTE && S.st.server && a && !opts) {
-    if (a.network !== 'whatsapp') return pasteCookies(accId);
+    if (a.network !== 'whatsapp') return window.SBAndroid && window.SBAndroid.openLogin ? siteLogin(accId) : pasteCookies(accId);
     modal(`<h2>Log in: ${esc(a.label)}</h2><p class="small">If WhatsApp is on this phone, use a code. If it's on another phone, scan a QR code with it.</p>
       <div class="modal-foot"><button class="ghost-btn" id="waQr">Show QR code</button><button class="primary" id="waCode">Use a code</button></div>`);
     $('#waCode').onclick = () => loginFlow(accId, { flowId: 'phone' });
@@ -1242,11 +1242,26 @@ function loginFlow(accId, opts) {
     const dropped = REMOTE && /was lost|in time/.test(e.message); // e.g. while switching to WhatsApp to type the code
     $('#lBody').innerHTML = `<div class="notice">${esc(dropped ? 'The connection dropped for a moment. If you already approved the login, it still goes through: close this and check the account in a minute.' : e.message)}</div>`;
     $('#lFoot').innerHTML = `${net !== 'whatsapp' ? '<button class="ghost-btn" id="lPaste">Paste cookies instead</button>' : ''}<button class="ghost-btn" id="lLog">Log</button><button class="primary" id="lRetry">Try again</button><button class="ghost-btn" data-close>Close</button>`;
-    $('#lRetry').onclick = () => loginFlow(accId, opts);
+    $('#lRetry').onclick = () => loginFlow(accId, REMOTE && opts && opts.cookiesText ? undefined : opts);
     $('#lLog').onclick = async () => logModal('Account log', await call('accountLogs', accId));
     if ($('#lPaste')) $('#lPaste').onclick = () => pasteCookies(accId);
     loginCtx = null;
   });
+}
+// Android app: log in on the site's own page, then hand that login to the server
+function siteLogin(accId) {
+  const a = account(accId);
+  const site = a.network === 'messenger' ? 'Facebook' : netLabel(a.network);
+  modal(`<h2>Log in: ${esc(a.label)}</h2><p class="small">The normal ${esc(site)} login page opens. Once you're in, it closes by itself and your server takes over.</p>
+    <div class="modal-foot"><button class="ghost-btn" id="slPaste">Paste cookies instead</button><button class="primary" id="slGo">Open ${esc(site)}</button></div>`);
+  $('#slPaste').onclick = () => pasteCookies(accId);
+  $('#slGo').onclick = () => {
+    window.__sbLogin = (cookies) => {
+      window.__sbLogin = null;
+      if (cookies) loginFlow(accId, { cookiesText: cookies });
+    };
+    window.SBAndroid.openLogin(a.network);
+  };
 }
 function pasteCookies(accId) {
   const a = account(accId);
