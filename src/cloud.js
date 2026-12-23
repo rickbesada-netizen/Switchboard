@@ -444,16 +444,25 @@ class Cloud extends EventEmitter {
 
   // ------------------------------------------------------------ relay (host side)
   ensureRelay() {
-    if (this.role !== 'host' || !this.user) return;
+    if (this.role !== 'host' || !this.user || this.relayOpening) return;
     // A relay that dropped (expired sign-in, network blip) and didn't rejoin gets rebuilt
     if (this.relay && this.relay.state !== 'joined' && Date.now() - this.relayStarted > 30000) {
       this.log('Relay was disconnected; reconnecting.');
       this.stopRelay();
     }
-    if (this.relay) return;
+    if (this.relay) { this.probeRelay(); return; }
+    this.relayOpening = true;
+    this.openRelay().catch((e) => this.log('Relay: ' + e.message)).finally(() => { this.relayOpening = false; });
+  }
+  async openRelay() {
+    // The library hands back the old channel for the same topic until it is really gone, so wait for that
+    await this.relayClosing;
+    const { data } = await this.sb.auth.getSession().catch(() => ({}));
+    if (data && data.session) await this.sb.realtime.setAuth(data.session.access_token);
+    if (this.role !== 'host' || !this.user) return;
     this.relayStarted = Date.now();
-    this.sb.auth.getSession().then(({ data }) => { if (data && data.session) this.sb.realtime.setAuth(data.session.access_token); }).catch(() => {});
-    const ch = this.sb.channel('sb:' + this.user.id, { config: { private: true, broadcast: { self: false }, presence: { key: 'host-' + this.deviceId } } });
+    this.probeFails = 0;
+    const ch = this.sb.channel('sb:' + this.user.id, { config: { private: true, broadcast: { self: false, ack: true }, presence: { key: 'host-' + this.deviceId } } });
     const parts = new Map();
     ch.on('broadcast', { event: 'rpc' }, ({ payload }) => this.onRelayRpc(ch, payload, parts));
     ch.on('presence', { event: 'sync' }, () => {
@@ -461,26 +470,54 @@ class Cloud extends EventEmitter {
       this.relayViewers = Object.values(st).flat().filter((p) => p.role === 'viewer').length;
     });
     ch.subscribe(async (status) => {
+      if (this.relay !== ch) return;
       if (status === 'SUBSCRIBED') { await ch.track({ role: 'host', device: this.deviceId }); this.log('Relay ready: phones can reach this PC from anywhere.'); }
       if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
         this.log('Relay connection problem (' + status + '), reconnecting.');
-        if (this.relay === ch) { this.stopRelay(); setTimeout(() => this.ensureRelay(), 5000); }
+        this.stopRelay();
+        setTimeout(() => this.ensureRelay(), 5000);
       }
     });
     this.relay = ch;
   }
+  // The connection can look fine while nothing gets through any more. Send something every minute and
+  // rebuild it when the relay twice doesn't confirm (only once confirmations are known to work).
+  async probeRelay() {
+    const ch = this.relay;
+    if (this.probing || ch.state !== 'joined' || Date.now() - (this.probedAt || 0) < (Number(process.env.SB_CLOUD_PROBE) || 60000)) return;
+    this.probing = true;
+    this.probedAt = Date.now();
+    const r = await ch.send({ type: 'broadcast', event: 'probe', payload: {} }).catch(() => 'error');
+    this.probing = false;
+    if (this.relay !== ch) return;
+    if (r === 'ok') { this.probeFails = 0; this.probeWorks = true; return; }
+    if (++this.probeFails < 2 || !this.probeWorks) return;
+    this.log('Relay stopped responding; reconnecting.');
+    this.stopRelay();
+    this.ensureRelay();
+  }
   stopRelay() {
-    if (this.relay) { try { this.sb.removeChannel(this.relay); } catch {} }
+    const ch = this.relay;
     this.relay = null;
     this.relayViewers = 0;
+    if (!ch) return;
+    this.relayClosing = Promise.race([
+      Promise.resolve().then(() => this.sb.removeChannel(ch)).catch(() => {}),
+      new Promise((r) => setTimeout(r, 12000)),
+    ]);
   }
-  relaySend(event, payload) {
-    if (!this.relay) return;
+  async relaySend(event, payload) {
+    const ch = this.relay;
+    if (!ch) return;
     const txt = JSON.stringify(payload);
-    if (txt.length <= RELAY_CHUNK) { this.relay.send({ type: 'broadcast', event, payload }); return; }
+    if (txt.length <= RELAY_CHUNK) { await ch.send({ type: 'broadcast', event, payload }); return; }
     const id = U.rand(8);
     const n = Math.ceil(txt.length / RELAY_CHUNK);
-    for (let i = 0; i < n; i++) this.relay.send({ type: 'broadcast', event: event + '-part', payload: { cid: id, i, n, to: payload.to, s: txt.slice(i * RELAY_CHUNK, (i + 1) * RELAY_CHUNK) } });
+    // one at a time, waiting for the relay to confirm: a burst of big parts gets dropped
+    for (let i = 0; i < n; i++) {
+      const part = { type: 'broadcast', event: event + '-part', payload: { cid: id, i, n, to: payload.to, s: txt.slice(i * RELAY_CHUNK, (i + 1) * RELAY_CHUNK) } };
+      if (await ch.send(part) !== 'ok') await ch.send(part);
+    }
   }
   async onRelayRpc(ch, m, parts) {
     if (m && m.cid) { // chunked request
@@ -492,7 +529,12 @@ class Cloud extends EventEmitter {
       m = JSON.parse(p.join(''));
     }
     if (!m || !m.id || !m.ch) return;
-    const reply = (o) => this.relaySend('res', { to: m.from, id: m.id, ...o });
+    const reply = (o) => {
+      let msg = { to: m.from, id: m.id, ...o };
+      // big answers (the chat list) are compressed for phones that can read that
+      if (m.z) { const txt = JSON.stringify(msg); if (txt.length > 20000) msg = { to: m.from, z: zlib.gzipSync(txt).toString('base64') }; }
+      return this.relaySend('res', msg).catch((e) => this.log('Relay: ' + e.message));
+    };
     try {
       const data = await this.hooks.handleRemote(m.ch, m.args || []);
       reply({ ok: true, data });
@@ -502,8 +544,8 @@ class Cloud extends EventEmitter {
   }
   relayEvent(ev, args) {
     if (!this.relay) return;
-    if (ev === 'notify') { this.relay.send({ type: 'broadcast', event: 'notify', payload: args[0] }); return; }
-    if (this.relayViewers > 0) this.relaySend('ev', { ev, args });
+    if (ev === 'notify') { this.relay.send({ type: 'broadcast', event: 'notify', payload: args[0] }).catch(() => {}); return; }
+    if (this.relayViewers > 0) this.relaySend('ev', { ev, args }).catch(() => {});
   }
 
   // Media for relay viewers: put the file in private storage and return a short-lived link

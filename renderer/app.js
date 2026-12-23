@@ -1191,7 +1191,7 @@ $('#updatePill').addEventListener('click', async () => {
 });
 window.sb.on('remote-info', (r) => { S.remote = r; S.st.settings.phoneAccess = r.enabled; if (S.view === 'settings') renderPanel(); });
 window.sb.on('update', (u) => { S.update = u; renderUpdatePill(); if (S.view === 'settings') renderPanel(); });
-window.__sbReconnected = () => { refreshState().then(() => { if (S.current) call('messages', S.current).then((m) => { S.msgs = m; renderMessages(true); }); }); };
+window.__sbReconnected = () => { refreshState().then(() => { if (S.current) return call('messages', S.current).then((m) => { S.msgs = m; renderMessages(true); }); }).catch(() => {}); };
 
 function logModal(title, text) {
   modal(`<h2>${esc(title)}</h2><div class="logbox" style="max-height:60vh">${esc(text || 'Empty')}</div><div class="modal-foot"><button class="primary" data-close>Close</button></div>`);
@@ -1343,7 +1343,11 @@ window.sb.on('sync-status', (s) => {
 window.addEventListener('focus', () => { if (S.current && S.view === 'inbox') call('focusRoom', S.current); });
 
 (async function start() {
-  await refreshState();
+  // The first answer can get lost on a bad connection: keep asking, never stay on an empty screen
+  if (REMOTE) $('#engineStatus .txt').textContent = 'Connecting...';
+  while (!S.st) {
+    try { await refreshState(); } catch (e) { console.warn(e); await new Promise((r) => setTimeout(r, 1500)); }
+  }
   try { S.appInfo = await (NATIVE ? NATIVE.call('appInfo') : call('appInfo')); S.update = S.appInfo.update; renderUpdatePill(); } catch {}
   if (NATIVE) NATIVE.on('update', (u) => { S.update = u; renderUpdatePill(); });
   const hm = /room=([^&]+)/.exec(location.hash);

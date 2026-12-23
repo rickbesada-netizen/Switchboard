@@ -47,7 +47,12 @@
   const whenReady = (fn) => (document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', fn) : fn());
 
   // ------------------------------------------------------------ RPC plumbing shared by all transports
+  async function inflate(b64) {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+  }
   function deliver(m) {
+    if (m.z) { inflate(m.z).then(deliver, (e) => console.error(e)); return; }
     if (m.id && pending.has(m.id)) {
       const p = pending.get(m.id);
       pending.delete(m.id);
@@ -69,7 +74,7 @@
     overlay(null);
     const q = queue;
     queue = [];
-    q.forEach((m) => t.send(m));
+    q.forEach((m) => { if (!pending.has(m.id)) return; pending.get(m.id).extend(); t.send(m); }); // the clock starts now
     if (everConnected && window.__sbReconnected) window.__sbReconnected();
     everConnected = true;
   }
@@ -78,19 +83,18 @@
     call: (ch, ...args) => new Promise((resolve, reject) => {
       const id = nextId++;
       const long = ['socialPost', 'sendFilePaths', 'loginAccount', 'addAccount'].includes(ch);
-      const timer = setTimeout(() => {
+      const expire = () => {
         if (!pending.has(id)) return;
         pending.delete(id);
         reject(new Error('Your PC did not answer in time'));
         // through the relay, no answer usually means the link went stale: reconnect
-        if (!long && transport && transport.kind === 'relay') {
-          if (relayChan) { try { SB.removeChannel(relayChan); } catch {} relayChan = null; }
-          dropTransport();
-          banner('Reconnecting to your PC...');
-          setTimeout(() => { starting = false; start(); }, 1000);
-        }
-      }, long ? 600000 : transport && transport.kind === 'relay' ? 30000 : 90000);
-      pending.set(id, { resolve, reject, timer });
+        if (!long && transport && transport.kind === 'relay') reconnect(500);
+      };
+      const wait = () => (long ? 600000 : ch === 'ping' ? 8000 : transport && transport.kind === 'relay' ? (ch === 'state' ? 12000 : 30000) : 90000);
+      const p = { resolve, reject, timer: setTimeout(expire, wait()) };
+      // a big answer arriving in parts over a slow connection is still an answer
+      p.extend = () => { clearTimeout(p.timer); p.timer = setTimeout(expire, wait()); };
+      pending.set(id, p);
       const msg = { id, ch, args };
       if (transport) transport.send(msg);
       else queue.push(msg);
@@ -104,6 +108,7 @@
     const wsUrl = base.replace(/^http/, 'ws') + '/ws?t=' + encodeURIComponent(token) + '&device=' + encodeURIComponent(deviceName);
     const ws = new WebSocket(wsUrl);
     let opened = false;
+    current = ws;
     ws.onopen = () => {
       opened = true;
       mediaBase = base;
@@ -111,24 +116,29 @@
     };
     ws.onmessage = (e) => { try { deliver(JSON.parse(e.data)); } catch {} };
     ws.onclose = (e) => {
+      if (current !== ws) return;
       if (!opened) return onFail();
       dropTransport();
       if (e.code === 4001) { banner('This device is not allowed to connect. Sign in again.'); return; }
       banner('Reconnecting to your PC...');
-      setTimeout(onFail, 2000);
+      onFail(2000);
     };
   }
 
   // ------------------------------------------------------------ relay through Supabase (from anywhere)
   let SB = null;
   let relayChan = null;
+  let relayClosing = null;
+  let current = null; // the connection in use; anything an older one still reports is ignored
   const myId = 'v-' + Math.random().toString(36).slice(2, 10);
-  function connectRelay(uid, onFail) {
+  async function connectRelay(uid, onFail) {
+    await relayClosing; // until the old channel is gone, the library would hand that one back
     const parts = new Map();
     const reassemble = (p) => {
       const arr = parts.get(p.cid) || [];
       arr[p.i] = p.s;
       parts.set(p.cid, arr);
+      for (const q of pending.values()) if (q.extend) q.extend();
       if (arr.filter((x) => x !== undefined).length < p.n) return null;
       parts.delete(p.cid);
       return JSON.parse(arr.join(''));
@@ -139,7 +149,10 @@
     ch.on('broadcast', { event: 'ev' }, ({ payload }) => deliver(payload));
     ch.on('broadcast', { event: 'ev-part' }, ({ payload }) => { const m = reassemble(payload); if (m) deliver(m); });
     let ok = false;
+    current = ch;
+    relayChan = ch;
     ch.subscribe(async (status) => {
+      if (current !== ch) return;
       if (status === 'SUBSCRIBED') {
         ok = true;
         await ch.track({ role: 'viewer' });
@@ -147,7 +160,7 @@
         connected({
           kind: 'relay',
           send: (m) => {
-            const payload = { ...m, from: myId };
+            const payload = { ...m, from: myId, z: window.DecompressionStream ? 1 : undefined };
             const txt = JSON.stringify(payload);
             if (txt.length < 180000) { ch.send({ type: 'broadcast', event: 'rpc', payload }); return; }
             const cid = Math.random().toString(36).slice(2);
@@ -157,13 +170,10 @@
         });
         banner(null);
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-        if (relayChan === ch) { relayChan = null; SB.removeChannel(ch); }
-        dropTransport();
         if (ok) banner('Reconnecting to your PC...');
-        setTimeout(onFail, 3000);
+        onFail(3000);
       }
     });
-    relayChan = ch;
   }
 
   // ------------------------------------------------------------ media + uploads (work for both transports)
@@ -243,6 +253,18 @@
 
   // ------------------------------------------------------------ Switchboard account
   if (!window.supabase) { banner('Switchboard could not load its sign-in module.'); return; }
+  // The app's background service renews the sign-in too. Take over the newest one before using ours:
+  // an old one that was already replaced would sign this device out.
+  function adoptNativeSession() {
+    try {
+      const n = JSON.parse((android && android.getSession && android.getSession()) || 'null');
+      const mine = JSON.parse(localStorage.getItem('sb-switchboard') || 'null');
+      if (!n || !n.refresh_token || !mine || !mine.user || mine.user.id !== n.user_id || !(n.expires_at > (mine.expires_at || 0))) return;
+      localStorage.setItem('sb-switchboard', JSON.stringify({ ...mine, access_token: n.access_token, refresh_token: n.refresh_token, expires_at: n.expires_at }));
+    } catch {}
+  }
+  adoptNativeSession();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) adoptNativeSession(); }, true);
   SB = window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'sb-switchboard', detectSessionInUrl: false } });
   window.sbAccount = {
     client: SB,
@@ -314,6 +336,35 @@
   }
 
   let starting = false;
+  let restartTimer = null;
+  // The only way back after any problem: closes what's left of the old connection, then starts over once
+  function reconnect(delay) {
+    if (relayChan) {
+      const ch = relayChan;
+      relayChan = null;
+      relayClosing = Promise.race([Promise.resolve().then(() => SB.removeChannel(ch)).catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+    }
+    if (current && current.close) { try { current.close(); } catch {} }
+    current = null;
+    dropTransport();
+    if (everConnected) banner('Reconnecting to your PC...');
+    clearTimeout(restartTimer);
+    restartTimer = setTimeout(() => { starting = false; start(); }, delay || 0);
+  }
+  // Coming back to the app after a while: the connection may have died unnoticed, so check it at once
+  let hiddenAt = 0;
+  async function checkNow() {
+    if (!transport) { if (!starting && everConnected) reconnect(0); return; }
+    const t = transport;
+    const alive = await window.sb.call('ping').then(() => true, (e) => !/in time|was lost/.test(e.message)); // any answer will do
+    if (!alive && transport === t) reconnect(0);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > 15000) checkNow();
+  });
+  window.addEventListener('online', () => checkNow());
+
   async function start() {
     if (starting) return;
     starting = true;
@@ -331,20 +382,20 @@
       const alive = host && hs.lease_until && new Date(hs.lease_until).getTime() > Date.now();
       if (!alive) {
         whenReady(() => overlay(`<h2>Your PC is offline</h2><p class="sbo-sub">None of your PCs is running Switchboard right now. Turn one on and this will connect by itself.</p><div class="spin"></div>`));
-        setTimeout(() => { starting = false; start(); }, 10000);
+        reconnect(10000);
         return;
       }
       banner(`Connecting to ${host.name}...`);
       for (const base of host.addresses || []) {
         if (await ping(base)) {
-          connectDirect(base, () => { starting = false; start(); });
+          connectDirect(base, reconnect);
           return;
         }
       }
-      connectRelay(session.user.id, () => { starting = false; start(); });
+      await connectRelay(session.user.id, reconnect);
     } catch (e) {
+      reconnect(8000);
       banner('Could not reach Switchboard online. Retrying...');
-      setTimeout(() => { starting = false; start(); }, 8000);
       return;
     }
     starting = false;
