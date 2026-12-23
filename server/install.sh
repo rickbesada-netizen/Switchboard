@@ -14,9 +14,22 @@ MODE=${1:-install}
 case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; x86_64|amd64) ARCH=amd64 ;; *) echo "Unsupported processor: $(uname -m)"; exit 1 ;; esac
 command -v apt-get >/dev/null || { echo "This needs Ubuntu (choose the Canonical Ubuntu image when creating the server)."; exit 1; }
 
-latest=$(curl -fsSL https://api.github.com/repos/$REPO/releases/latest | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -1)
+# Checks for a new version every minute, and starts Switchboard again if it's ever stopped.
+# The lock keeps both from running while an update is still being installed.
+write_cron() {
+  cat > /etc/cron.d/switchboard-update.new <<'CRON'
+* * * * * root flock -n /run/lock/switchboard-update.lock /usr/local/bin/switchboard-install update >> /var/log/switchboard-update.log 2>&1
+* * * * * root sleep 30; flock -n /run/lock/switchboard-update.lock sh -c 'systemctl is-active --quiet switchboard || systemctl start switchboard'
+CRON
+  if cmp -s /etc/cron.d/switchboard-update.new /etc/cron.d/switchboard-update; then rm -f /etc/cron.d/switchboard-update.new
+  else mv /etc/cron.d/switchboard-update.new /etc/cron.d/switchboard-update; fi
+}
+
+# The download page's redirect says which version is newest. (GitHub's API allows only 60 questions an hour.)
+latest=$(curl -fsS -m 30 -o /dev/null -w '%{redirect_url}' https://github.com/$REPO/releases/latest | sed -n 's#.*/tag/v\{0,1\}\([0-9][0-9.]*\)$#\1#p') || true
+if [ -z "$latest" ]; then [ "$MODE" = update ] && exit 0; echo "Could not reach GitHub. Please try again."; exit 1; fi
 current=$(node -p "require('/opt/switchboard/package.json').version" 2>/dev/null || echo none)
-if [ "$MODE" = update ] && [ "$latest" = "$current" ]; then exit 0; fi
+if [ "$MODE" = update ] && [ "$latest" = "$current" ]; then write_cron; exit 0; fi
 echo "== Switchboard server $latest ($ARCH)"
 
 # small servers (e.g. Oracle's free 1 GB AMD VM) get a swap file so the engines and the browser fit
@@ -55,6 +68,8 @@ cat > /etc/systemd/system/switchboard.service <<UNIT
 Description=Switchboard server
 After=network-online.target
 Wants=network-online.target
+# never give up restarting
+StartLimitIntervalSec=0
 
 [Service]
 User=switchboard
@@ -62,7 +77,7 @@ Environment=SB_HOME=/var/lib/switchboard
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/switchboard-browsers
 ExecStart=/usr/bin/node /opt/switchboard/server/index.js
 Restart=always
-RestartSec=5
+RestartSec=1
 KillSignal=SIGTERM
 TimeoutStopSec=20
 
@@ -79,12 +94,10 @@ systemctl start switchboard
 SIGN
 chmod +x /usr/local/bin/switchboard-signin
 
-# check for a new version every hour
-cp /opt/switchboard/server/install.sh /usr/local/bin/switchboard-install && chmod +x /usr/local/bin/switchboard-install
-cat > /etc/cron.d/switchboard-update <<'CRON'
-17 * * * * root /usr/local/bin/switchboard-install update >> /var/log/switchboard-update.log 2>&1
-*/5 * * * * root systemctl is-active --quiet switchboard || systemctl start switchboard
-CRON
+# swapped in as a new file, so the copy that is running now stays intact
+cp /opt/switchboard/server/install.sh /usr/local/bin/switchboard-install.new && chmod +x /usr/local/bin/switchboard-install.new
+mv -f /usr/local/bin/switchboard-install.new /usr/local/bin/switchboard-install
+write_cron
 
 systemctl daemon-reload
 systemctl enable switchboard >/dev/null 2>&1
@@ -98,5 +111,4 @@ echo
 echo "Done. Switchboard is running and starts by itself whenever the server restarts."
 echo "Logs: journalctl -u switchboard -f"
 }
-main "$@"
-exit $?
+main "$@"; exit $?
