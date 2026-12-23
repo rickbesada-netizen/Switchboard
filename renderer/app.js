@@ -922,15 +922,27 @@ function readTags() {
 
 function updateText(u) {
   if (!u) return '';
-  return { checking: 'Checking for updates...', latest: 'You have the latest version.', downloading: `Downloading update ${u.version || ''}${u.percent ? ' (' + u.percent + '%)' : ''}...`, ready: `Version ${u.version} is ready to install.`, error: 'Could not check for updates: ' + (u.error || ''), dev: 'Updates are turned off when running from source.', idle: '' }[u.state] || '';
+  return { checking: 'Checking for updates...', latest: 'You have the latest version.', available: `Version ${u.version} is available.`, downloading: `Downloading update ${u.version || ''}${u.percent ? ' (' + u.percent + '%)' : ''}...`, ready: `Version ${u.version} is ready to install.`, error: 'Could not check for updates: ' + (u.error || ''), dev: 'Updates are turned off when running from source.', idle: '' }[u.state] || '';
 }
+// The Android app updates itself; the server or PC it talks to is a separate version
+const PHONE_APP = window.SBAndroid && window.SBAndroid.checkUpdates ? window.SBAndroid : null;
+window.__sbUpdate = (u) => { S.phoneUpdate = u; renderUpdatePill(); if (S.view === 'settings') renderPanel(); };
 function panelAbout() {
   const i = S.appInfo || {};
+  if (PHONE_APP) {
+    const p = S.phoneUpdate || {};
+    const busy = ['checking', 'downloading'].includes(p.state);
+    return `<div class="card"><h3>About and updates</h3>
+      <div class="row"><span class="grow">This app <b>${esc(PHONE_APP.appVersion())}</b><div class="small">${esc(updateText(p))}</div></span>
+      <button class="${p.state === 'available' ? 'primary' : 'ghost-btn'}" id="phoneUpd" ${busy ? 'disabled' : ''}>${p.state === 'available' ? 'Update' : 'Check for updates'}</button></div>
+      ${i.version ? `<div class="small">${S.st.server ? 'Your server' : 'Your PC'} runs ${esc(i.version)} and updates itself.</div>` : ''}
+      <div class="small">The app looks for updates whenever you open it, and every hour in the background.</div></div>`;
+  }
   const u = S.update || i.update || {};
   return `<div class="card"><h3>About and updates</h3>
     <div class="row"><span class="grow">Switchboard <b>${esc(i.version || '')}</b>${REMOTE ? ' (on your PC)' : ''}<div class="small">${esc(updateText(u))}</div></span>
     ${REMOTE && !NATIVE ? '' : (u.state === 'ready' ? '<button class="primary" id="installUpd">Restart and update</button>' : '<button class="ghost-btn" id="checkUpd">Check for updates</button>')}</div>
-    ${REMOTE ? '' : '<div class="small">Switchboard checks for updates on its own every few hours and downloads them in the background.</div>'}</div>`;
+    ${REMOTE ? '' : '<div class="small">Switchboard checks for updates on its own every half hour and downloads them in the background.</div>'}</div>`;
 }
 function panelPhone() {
   const r = S.remote || {};
@@ -1131,6 +1143,7 @@ $('#panel').addEventListener('click', async (e) => {
       renderPanel();
     }
     if (t.id === 'openData') call('dataFolder');
+    if (t.id === 'phoneUpd') PHONE_APP.checkUpdates();
     if (t.id === 'checkUpd') { S.update = await (NATIVE ? NATIVE.call('checkUpdates') : call('checkUpdates')); renderPanel(); }
     if (t.id === 'installUpd') { toast('Restarting to update...'); await (NATIVE ? NATIVE.call('installUpdate') : call('installUpdate')); }
     if (t.id === 'pairPhone') showPairing();
@@ -1192,13 +1205,14 @@ async function showPairing() {
 }
 function renderUpdatePill() {
   const el = $('#updatePill');
-  const u = S.update || {};
-  if ((REMOTE && !NATIVE) || !['downloading', 'ready'].includes(u.state)) return el.classList.add('hidden');
+  const u = (PHONE_APP ? S.phoneUpdate : S.update) || {};
+  if ((REMOTE && !NATIVE && !PHONE_APP) || !['downloading', 'ready', 'available'].includes(u.state)) return el.classList.add('hidden');
   el.classList.remove('hidden');
-  el.classList.toggle('ready', u.state === 'ready');
-  el.textContent = u.state === 'ready' ? `⬆ Update ${u.version} ready · Restart` : `⬇ Downloading update${u.percent ? ' ' + u.percent + '%' : ''}...`;
+  el.classList.toggle('ready', u.state !== 'downloading');
+  el.textContent = u.state === 'available' ? `⬆ Update to ${u.version}` : u.state === 'ready' ? `⬆ Update ${u.version} ready · Restart` : `⬇ Downloading update${u.percent ? ' ' + u.percent + '%' : ''}...`;
 }
 $('#updatePill').addEventListener('click', async () => {
+  if (PHONE_APP) { if ((S.phoneUpdate || {}).state === 'available') PHONE_APP.checkUpdates(); return; }
   if ((S.update || {}).state === 'ready') { toast('Restarting to update...'); await (NATIVE ? NATIVE.call('installUpdate') : call('installUpdate')).catch((e) => toast(e.message, true)); }
   else showView('settings');
 });

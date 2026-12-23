@@ -26,7 +26,7 @@ One inbox for WhatsApp, Messenger and Instagram on your PC, plus quiet posting t
 
 ## Download
 - **Windows**: https://github.com/rickbesada-netizen/Switchboard/releases/latest/download/Switchboard-Setup.exe. It installs with desktop and Start menu shortcuts, starts with Windows in the tray, and updates itself: new versions download in the background and a "Restart to update" button appears.
-- **Android**: https://github.com/rickbesada-netizen/Switchboard/releases/latest/download/Switchboard.apk. Sign in with your Switchboard account and everything is there: accounts, chats, folders and posting, with message notifications. The app tells you when a new version is out. *Marketplace* and *Groups* in its menu open Facebook with only those two parts: the feed, Reels, Stories, Watch and profiles are blocked. That login stays on the phone and is separate from your Messenger accounts.
+- **Android**: https://github.com/rickbesada-netizen/Switchboard/releases/latest/download/Switchboard.apk. Sign in with your Switchboard account and everything is there: accounts, chats, folders and posting, with message notifications. The app looks for new versions whenever you open it and every hour in the background, and downloads and installs them itself. *Marketplace* and *Groups* in its menu open Facebook with only those two parts: the feed, Reels, Stories, Watch and profiles are blocked. That login stays on the phone and is separate from your Messenger accounts.
 
 Windows may show "Windows protected your PC" because the installer isn't code-signed: click *More info → Run anyway*. On Android, allow installing from your browser when asked.
 

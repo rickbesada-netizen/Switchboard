@@ -710,19 +710,29 @@ function setupUpdater() {
   try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) { log('Updater unavailable: ' + e.message); return; }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('checking-for-update', () => setUpdate({ state: 'checking' }));
-  autoUpdater.on('update-available', (i) => { setUpdate({ state: 'downloading', version: i.version, percent: 0 }); log(`Update ${i.version} found, downloading`); });
-  autoUpdater.on('update-not-available', () => setUpdate({ state: 'latest', checkedAt: Date.now() }));
-  autoUpdater.on('download-progress', (p) => setUpdate({ state: 'downloading', percent: Math.round(p.percent || 0) }));
+  // Once a version is downloaded it stays "ready" through later checks, until something newer turns up
+  const ready = () => updateState.state === 'ready';
+  let announced = null;
+  let checkedAt = 0;
+  autoUpdater.on('checking-for-update', () => { checkedAt = Date.now(); if (!ready()) setUpdate({ state: 'checking', error: '' }); });
+  autoUpdater.on('update-available', (i) => { if (ready() && updateState.version === i.version) return; setUpdate({ state: 'downloading', version: i.version, percent: 0 }); log(`Update ${i.version} found, downloading`); });
+  autoUpdater.on('update-not-available', () => ready() || setUpdate({ state: 'latest', checkedAt: Date.now() }));
+  autoUpdater.on('download-progress', (p) => ready() || setUpdate({ state: 'downloading', percent: Math.round(p.percent || 0) }));
   autoUpdater.on('update-downloaded', (i) => {
     setUpdate({ state: 'ready', version: i.version });
+    if (announced === i.version) return;
+    announced = i.version;
     log(`Update ${i.version} ready. Restart Switchboard to install it.`);
     if (Notification.isSupported()) new Notification({ title: 'Switchboard update ready', body: `Version ${i.version} is ready. Click Restart to update in Switchboard.`, icon: ICON }).show();
   });
-  autoUpdater.on('error', (e) => setUpdate({ state: 'error', error: String(e && e.message || e).split('\n')[0] }));
+  autoUpdater.on('error', (e) => ready() || setUpdate({ state: 'error', error: String(e && e.message || e).split('\n')[0] }));
   global.__updater = autoUpdater;
-  setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 15000);
-  setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 3 * 3600 * 1000);
+  // Soon after starting, every half hour, when the PC wakes up and when you come back to the window
+  const look = () => { if (Date.now() - checkedAt > 10 * 60000 && updateState.state !== 'downloading') autoUpdater.checkForUpdates().catch(() => {}); };
+  setTimeout(look, 15000);
+  setInterval(look, 30 * 60000);
+  require('electron').powerMonitor.on('resume', () => setTimeout(look, 20000)); // give the network a moment
+  app.on('browser-window-focus', look);
 }
 function applyLoginItem() {
   if (!app.isPackaged || process.platform !== 'win32') return;

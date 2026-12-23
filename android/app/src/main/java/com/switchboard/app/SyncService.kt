@@ -51,6 +51,16 @@ class SyncService : Service() {
         nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Connection", NotificationManager.IMPORTANCE_MIN))
         nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH))
         status("Connecting...")
+        main.postDelayed(updates, 60000L)
+    }
+
+    // Looks for a new version of the app every hour, also while the app is closed
+    private val updates = object : Runnable {
+        override fun run() {
+            if (stopped) return
+            thread { Updater.checkInBackground(applicationContext) }
+            main.postDelayed(this, 3600000L)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,6 +71,7 @@ class SyncService : Service() {
 
     override fun onDestroy() {
         stopped = true
+        main.removeCallbacks(updates)
         heartbeat?.let { main.removeCallbacks(it) }
         socket?.close(1000, null)
         super.onDestroy()

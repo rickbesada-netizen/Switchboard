@@ -24,9 +24,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
-import okhttp3.Request
 import org.json.JSONObject
-import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -70,6 +68,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun openFacebook(tab: String) {
             runOnUiThread { startActivity(Intent(this@MainActivity, FacebookActivity::class.java).putExtra(FacebookActivity.EXTRA_TAB, tab)) }
         }
+        @JavascriptInterface fun appVersion(): String = BuildConfig.VERSION_NAME
+        @JavascriptInterface fun checkUpdates() { runOnUiThread { checkForUpdate(true) } }
         @JavascriptInterface fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
     }
 
@@ -141,7 +141,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         if (Prefs.signedIn(this)) SyncService.start(this)
-        checkForUpdate()
+        if (intent.getBooleanExtra(Updater.EXTRA_UPDATE, false)) checkForUpdate(true)
     }
 
     private fun openRoom(room: String) {
@@ -150,11 +150,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(Updater.EXTRA_UPDATE, false)) checkForUpdate(true)
         val room = intent.getStringExtra(EXTRA_ROOM) ?: return
         if (pageReady) openRoom(room) else pendingRoom = room
     }
 
-    override fun onResume() { super.onResume(); visible = true }
+    override fun onResume() {
+        super.onResume()
+        visible = true
+        Updater.resume(this)
+        checkForUpdate() // at most every 10 minutes
+    }
     override fun onPause() { super.onPause(); visible = false }
 
     private fun askBatteryExemption() {
@@ -171,33 +177,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Not now", null).show()
     }
 
-    private fun checkForUpdate() {
-        thread {
-            try {
-                val req = Request.Builder().url("https://api.github.com/repos/$REPO/releases/latest").header("Accept", "application/vnd.github+json").build()
-                Prefs.http.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) return@thread
-                    val tag = JSONObject(res.body?.string() ?: "{}").optString("tag_name").removePrefix("v")
-                    if (tag.isNotEmpty() && newer(tag, BuildConfig.VERSION_NAME)) runOnUiThread {
-                        AlertDialog.Builder(this)
-                            .setTitle("Update available")
-                            .setMessage("Switchboard $tag is available (you have ${BuildConfig.VERSION_NAME}).")
-                            .setPositiveButton("Download") { _, _ ->
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/$REPO/releases/latest/download/Switchboard.apk")))
-                            }
-                            .setNegativeButton("Later", null).show()
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-    }
-    private fun newer(a: String, b: String): Boolean {
-        val x = a.split(".").map { it.toIntOrNull() ?: 0 }
-        val y = b.split(".").map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(x.size, y.size)) {
-            val p = x.getOrElse(i) { 0 }; val q = y.getOrElse(i) { 0 }
-            if (p != q) return p > q
-        }
-        return false
+    private fun checkForUpdate(asked: Boolean = false) = Updater.check(this, asked) { st ->
+        if (!isDestroyed) web.evaluateJavascript("window.__sbUpdate && window.__sbUpdate($st)", null)
     }
 }
