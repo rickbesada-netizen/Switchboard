@@ -66,6 +66,10 @@ class MainActivity : AppCompatActivity() {
                 }.show()
             }
         }
+        /** Marketplace or Groups, with the rest of Facebook blocked */
+        @JavascriptInterface fun openFacebook(tab: String) {
+            runOnUiThread { startActivity(Intent(this@MainActivity, FacebookActivity::class.java).putExtra(FacebookActivity.EXTRA_TAB, tab)) }
+        }
         @JavascriptInterface fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
     }
 

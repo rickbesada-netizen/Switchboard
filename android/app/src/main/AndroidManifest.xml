@@ -31,6 +31,15 @@
             </intent-filter>
         </activity>
 
+        <!-- its own process, so its Facebook login is kept apart from the messaging logins -->
+        <activity
+            android:name=".FacebookActivity"
+            android:exported="false"
+            android:label="Marketplace and Groups"
+            android:process=":facebook"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".SyncService"
             android:exported="false"

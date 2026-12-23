@@ -171,6 +171,17 @@ $('#rail').addEventListener('drop', (e) => {
 });
 
 $('#menuBtn').addEventListener('click', () => document.body.classList.toggle('menu-open'));
+// Marketplace and Groups open in a locked Facebook screen of the phone app
+if (window.SBAndroid && window.SBAndroid.openFacebook) {
+  $('#railFb').classList.remove('hidden');
+  $('#railFbSep').classList.remove('hidden');
+  $('#railFb').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fb]');
+    if (!b) return;
+    document.body.classList.remove('menu-open');
+    window.SBAndroid.openFacebook(b.dataset.fb);
+  });
+}
 $('#menuShade').addEventListener('click', () => document.body.classList.remove('menu-open'));
 function showView(v) {
   S.view = v;
