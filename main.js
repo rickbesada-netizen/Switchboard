@@ -12,6 +12,7 @@ const trickster = require('./src/trickster');
 const social = require('./src/social');
 const { Remote, lanAddresses } = require('./src/remote');
 const { Cloud } = require('./src/cloud');
+const { Link } = require('./src/link');
 const os = require('os');
 
 protocol.registerSchemesAsPrivileged([
@@ -1116,5 +1117,7 @@ app.whenReady().then(async () => {
     }, 20000);
   } else {
     enterRole('standalone').catch((e) => log('Start failed: ' + e.message));
+    // A new server waits to be signed in from the phone app, then restarts (systemd) as the host
+    if (process.env.SB_SERVER) new Link({ cloud, log, onLinked: () => process.exit(0) }).start();
   }
 });

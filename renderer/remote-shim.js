@@ -71,7 +71,7 @@
   function connected(t) {
     transport = t;
     banner(null);
-    overlay(null);
+    if (!linking) overlay(null);
     const q = queue;
     queue = [];
     q.forEach((m) => { if (!pending.has(m.id)) return; pending.get(m.id).extend(); t.send(m); }); // the clock starts now
@@ -312,6 +312,93 @@
     o.querySelector('#sboPass').onkeydown = (e) => { if (e.key === 'Enter') go(); };
   }
 
+  // ------------------------------------------------------------ sign a new server in from here
+  // The server's code is the fingerprint of its key: check that, then send the sign-in locked with that key.
+  let linking = false;
+  const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const b64bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const cleanCode = (s) => s.toUpperCase().replace(/0/g, 'O').replace(/1/g, 'I').replace(/8/g, 'B').replace(/[^A-Z2-7]/g, '');
+  async function linkServer(code, email, password) {
+    const ch = SB.channel('sb-link:' + code);
+    const n = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let timer = null;
+    try {
+      return await new Promise((resolve, reject) => {
+        const limit = (ms, text) => { clearTimeout(timer); timer = setTimeout(() => reject(new Error(text)), ms); };
+        let hello = null;
+        let sent = false;
+        limit(25000, 'The server did not answer. Check the code, and that the server is running.');
+        ch.on('broadcast', { event: 'key' }, async ({ payload }) => {
+          if (payload.n !== n || sent) return;
+          sent = true;
+          clearInterval(hello);
+          try {
+            const spki = b64bytes(payload.key);
+            const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', spki)).slice(0, 10);
+            const print = [...hash].map((b) => b.toString(2).padStart(8, '0')).join('').match(/.{5}/g).map((x) => B32[parseInt(x, 2)]).join('');
+            if (print !== code) throw new Error('That server does not match the code, so nothing was sent.');
+            const key = await crypto.subtle.importKey('spki', spki, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+            const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, new TextEncoder().encode(JSON.stringify({ email, password, c: payload.c }))));
+            limit(45000, 'The server got your sign-in but did not answer. Try again.');
+            ch.send({ type: 'broadcast', event: 'login', payload: { n, data: btoa(String.fromCharCode(...data)) } });
+          } catch (e) { reject(e); }
+        });
+        ch.on('broadcast', { event: 'result' }, ({ payload }) => {
+          if (payload.n !== n) return;
+          if (payload.ok) resolve(); else reject(new Error(payload.error || 'The server could not sign in.'));
+        });
+        ch.subscribe((status) => {
+          if (status !== 'SUBSCRIBED' || hello || sent) return;
+          const say = () => ch.send({ type: 'broadcast', event: 'hello', payload: { n } });
+          say();
+          hello = setInterval(say, 3000);
+          setTimeout(() => clearInterval(hello), 25000);
+        });
+      });
+    } finally { clearTimeout(timer); SB.removeChannel(ch).catch(() => {}); }
+  }
+  async function showLinkServer() {
+    linking = true;
+    clearTimeout(restartTimer);
+    const { data: { session } } = await SB.auth.getSession();
+    const o = overlay(`<h2>Connect my server</h2>
+      <p class="sbo-sub">Signs your Switchboard server in, so it runs your accounts day and night.</p>
+      <input id="sbkCode" placeholder="Server code (XXXX-XXXX-XXXX-XXXX)" autocapitalize="characters" autocomplete="off" spellcheck="false">
+      <input id="sbkEmail" type="email" placeholder="Switchboard email" autocomplete="username">
+      <input id="sbkPass" type="password" placeholder="Switchboard password" autocomplete="current-password">
+      <button id="sbkGo" class="primary">Connect</button>
+      <p class="sbo-err" id="sbkErr"></p>
+      <button id="sbkCancel" class="ghost-btn">Cancel</button>`);
+    const q = (id) => o.querySelector('#' + id);
+    q('sbkEmail').value = session ? session.user.email : '';
+    const close = () => { linking = false; overlay(null); if (!transport) reconnect(0); };
+    q('sbkCancel').onclick = close;
+    const go = async () => {
+      const code = cleanCode(q('sbkCode').value);
+      const email = q('sbkEmail').value.trim();
+      const password = q('sbkPass').value;
+      const err = q('sbkErr');
+      if (code.length !== 16) { err.textContent = 'The code has 16 letters and numbers.'; return; }
+      if (!email || !password) { err.textContent = 'Fill in your email and password.'; return; }
+      err.textContent = '';
+      q('sbkGo').disabled = true;
+      q('sbkGo').textContent = 'Connecting...';
+      try {
+        await linkServer(code, email, password);
+        linking = false;
+        overlay('<h2>Server connected</h2><p class="sbo-sub">It is starting up and loading your accounts. This can take a few minutes the first time.</p><div class="spin"></div>');
+        reconnect(8000);
+      } catch (e) {
+        err.textContent = e.message;
+        q('sbkGo').disabled = false;
+        q('sbkGo').textContent = 'Connect';
+      }
+    };
+    q('sbkGo').onclick = go;
+    q('sbkPass').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  }
+  window.sbLinkServer = showLinkServer;
+
   async function registerPhone() {
     if (native) return;
     let id = localStorage.getItem('sbPhoneDevice');
@@ -366,7 +453,7 @@
   window.addEventListener('online', () => checkNow());
 
   async function start() {
-    if (starting) return;
+    if (starting || linking) return;
     starting = true;
     try {
       let { data: { session } } = await SB.auth.getSession();
@@ -379,9 +466,10 @@
       registerPhone();
       const [{ data: hs }, { data: devs }] = await Promise.all([SB.from('host_state').select('*').maybeSingle(), SB.from('devices').select('*')]);
       const host = hs && (devs || []).find((d) => d.id === hs.host_device);
+      if (linking) { starting = false; return; }
       const alive = host && hs.lease_until && new Date(hs.lease_until).getTime() > Date.now();
       if (!alive) {
-        whenReady(() => overlay(`<h2>Your PC is offline</h2><p class="sbo-sub">None of your PCs is running Switchboard right now. Turn one on and this will connect by itself.</p><div class="spin"></div>`));
+        whenReady(() => overlay(`<h2>Nothing is running your accounts</h2><p class="sbo-sub">Your server and PCs are all offline right now. This connects by itself as soon as one is on.</p><div class="spin"></div><p><button id="sboLink" class="ghost-btn">Connect my server</button></p>`).querySelector('#sboLink').onclick = showLinkServer);
         reconnect(10000);
         return;
       }

@@ -52,6 +52,8 @@ So your accounts stay connected when your PCs are off, run Switchboard on a free
 3. It goes to the top of your PC list, so it takes over your accounts from whichever PC has them (encrypted handover, same as between PCs). Your PCs and phone connect to it through your private relay.
 
 It checks for a new version every minute and updates itself. Logs: `journalctl -u switchboard -f`. Sign in again: `sudo switchboard-signin`.
+
+Instead of signing in on the server you can do it from the phone app: skip the sign-in, then choose **Connect my server** in the app (on the offline screen or in Settings) and enter the code the server shows. The app checks the code against the server's key and sends your sign-in locked with that key.
 - Add accounts and log them back in from your phone under *Accounts*. WhatsApp links with a code (or a QR code on another screen). Instagram and Messenger open the site's own login page in the Android app; in a browser, paste their cookies instead.
 - It looks after itself: it starts again after a crash or restart, and reconnects an account that has been disconnected for 10 minutes. An account that was logged out shows *needs attention* and has to be logged in again.
 - Meta is more suspicious of logins from data-centre addresses, so give every account a proxy (WhatsApp included).

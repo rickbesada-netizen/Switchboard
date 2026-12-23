@@ -964,6 +964,7 @@ function panelAccount() {
   return `<div class="card"><h3>Switchboard account</h3>
     <div class="row"><span class="grow">Signed in as <b>${esc(c.email || '')}</b><div class="small">${esc(roleText)}</div></span>
       ${NATIVE && c.role === 'viewer' ? '<button class="primary" id="acMakeHost">Run accounts on this PC</button>' : ''}
+      ${window.sbLinkServer ? '<button class="ghost-btn" id="acLink">Connect my server</button>' : ''}
       <button class="ghost-btn" id="acSignOut">Sign out</button></div>
     ${pcs.length ? `<div class="small" style="margin:12px 0 4px">PCs, best first. The highest switched-on PC runs your accounts and takes over automatically when it comes online.</div>
       <div>${pcs.map((d, i) => `<div class="dev-row"><span class="grow"><b>${esc(d.name)}${d.me ? ' (this PC)' : ''}</b><span class="small">${d.host ? '<span class="state ok">running your accounts</span>' : d.online ? '<span class="state wait">on</span>' : '<span class="state">offline</span>'} · last seen ${new Date(d.last_seen).toLocaleString()}</span></span>
@@ -1132,6 +1133,7 @@ $('#panel').addEventListener('click', async (e) => {
       S.cloud = null;
       loadAccount();
     }
+    if (t.id === 'acLink') window.sbLinkServer();
     if (t.id === 'acSignOut') {
       if (!confirm('Sign out of Switchboard on this device?')) return;
       if (NATIVE) { toast('Signing out...'); await NATIVE.call('cloudSignOut'); S.cloud = null; loadAccount(); }

@@ -106,7 +106,16 @@ if [ ! -f /var/lib/switchboard/data/cloud-session.bin ] && [ "$MODE" != update ]
   echo "== Sign in with your Switchboard account"
   sudo -u switchboard env SB_HOME=/var/lib/switchboard node /opt/switchboard/server/index.js signin < /dev/tty || true
 fi
+rm -f /var/lib/switchboard/data/link-code.txt
 systemctl restart switchboard
+if [ ! -f /var/lib/switchboard/data/cloud-session.bin ] && [ "$MODE" != update ]; then
+  for _ in $(seq 1 30); do [ -f /var/lib/switchboard/data/link-code.txt ] && break; sleep 1; done
+  if [ -f /var/lib/switchboard/data/link-code.txt ]; then
+    echo
+    echo "== To sign in from your phone: Switchboard app -> Connect my server, and enter this code"
+    cat /var/lib/switchboard/data/link-code.txt
+  fi
+fi
 echo
 echo "Done. Switchboard is running and starts by itself whenever the server restarts."
 echo "Logs: journalctl -u switchboard -f"
