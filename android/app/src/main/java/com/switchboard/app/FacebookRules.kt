@@ -20,6 +20,8 @@ object FacebookRules {
     private val allowed = Regex(PATHS)
     private val outBlocked = Regex(OUT)
 
+    fun isFacebook(url: String?): Boolean = Regex("^https://([a-z0-9-]+\\.)*facebook\\.com(/|$)").containsMatchIn(url ?: "")
+
     enum class Verdict { SHOW, HOME, OUTSIDE, BLOCK }
 
     fun check(url: String?, loggedIn: Boolean): Verdict {

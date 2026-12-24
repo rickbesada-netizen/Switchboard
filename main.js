@@ -14,6 +14,7 @@ const { Remote, lanAddresses } = require('./src/remote');
 const { Cloud } = require('./src/cloud');
 const { Link } = require('./src/link');
 const RoomInfo = require('./src/roominfo');
+const Filter = require('./renderer/filter');
 const os = require('os');
 
 protocol.registerSchemesAsPrivileged([
@@ -794,9 +795,37 @@ function setupIpc() {
   handle('stackLogs', () => tailFile(U.p('logs', 'switchboard.log')));
   handle('openExternal', (url) => shell.openExternal(url));
 
-  handle('messages', (roomId) => {
+  handle('messages', (roomId, withId) => {
     const r = store.room(roomId);
-    return store.messages(roomId).slice(-400).map((m) => msgOut(r, m));
+    const list = store.messages(roomId);
+    let from = list.length - 400;
+    if (withId) { // opened from a search: go back far enough to have that message too
+      const at = list.findIndex((m) => m.id === withId);
+      if (at >= 0 && list.length - at < 2000) from = Math.min(from, at - 30);
+    }
+    return list.slice(Math.max(0, from)).map((m) => msgOut(r, m));
+  });
+  // Words, a time mentioned in the text and when it was posted; in one chat or in all groups
+  handle('find', (q) => {
+    const fits = Filter.matcher({ words: String(q.words || '').slice(0, 500), hide: String(q.hide || '').slice(0, 500), any: !!q.any });
+    const from = Number(q.from) || 0;
+    const to = Number(q.to) || Infinity;
+    const rooms = q.roomId ? [store.rooms[q.roomId]].filter(Boolean) : Object.values(store.rooms).filter((r) => !r.stash && !roomHidden(r) && others(r).length > 1);
+    const hits = [];
+    let total = 0;
+    for (const r of rooms) {
+      const msgs = store.messages(r.id);
+      let mine = 0;
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m.ts < from) break;
+        if (m.ts > to || (m.deleted && m.lost)) continue;
+        if (!fits(m.body || '')) continue;
+        total++;
+        if (mine++ < 200) hits.push({ roomId: r.id, roomName: roomName(r), id: m.id, ts: m.ts, type: m.type, body: String(m.body || '').slice(0, 600), senderName: isMe(m.sender) ? 'You' : memberName(r, m.sender) });
+      }
+    }
+    return { total, hits: hits.sort((a, b) => b.ts - a.ts).slice(0, 200) };
   });
   handle('roomInfo', async (roomId) => {
     const r = store.rooms[roomId];

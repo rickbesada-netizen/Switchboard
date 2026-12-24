@@ -15,8 +15,12 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -39,6 +43,11 @@ class FacebookActivity : AppCompatActivity() {
         private const val SITE = "https://www.facebook.com"
         private val TABS = linkedMapOf("marketplace" to "Marketplace", "groups" to "Groups")
         private var separated = false
+        private const val HOUR = 3600000L
+        private val WITHIN = linkedMapOf(
+            "Any time" to 0L, "Last hour" to HOUR, "Last 6 hours" to 6 * HOUR, "Last 24 hours" to 24 * HOUR,
+            "Last 3 days" to 72 * HOUR, "Last week" to 168 * HOUR, "Last month" to 720 * HOUR,
+        )
     }
 
     private lateinit var web: WebView
@@ -73,7 +82,83 @@ class FacebookActivity : AppCompatActivity() {
         paint()
         web.loadUrl(start())
     }
+
+    // ---- filter on Groups
+    private lateinit var filterButton: TextView
+    private lateinit var filterStrip: LinearLayout
+    private lateinit var filterText: TextView
+    private val prefs by lazy { getSharedPreferences("fbfilter", MODE_PRIVATE) }
+    private fun filter(): JSONObject? = JSONObject()
+        .put("words", prefs.getString("words", "")).put("hide", prefs.getString("hide", ""))
+        .put("any", prefs.getBoolean("any", false)).put("within", prefs.getLong("within", 0))
+        .takeIf { it.getString("words").isNotBlank() || it.getString("hide").isNotBlank() || it.getLong("within") > 0 }
+    private fun raw(id: Int) = resources.openRawResource(id).bufferedReader().use { it.readText() }
+    private val filterScript by lazy { assets.open("ui/filter.js").bufferedReader().use { it.readText() } + "\n" + raw(R.raw.fbfilter) }
+    private fun sendFilter() {
+        if (FacebookRules.isFacebook(web.url)) web.evaluateJavascript("$filterScript\n;window.__sbFilter(${filter() ?: "null"});", null)
+    }
+    private val counter = object : Runnable {
+        override fun run() {
+            val f = filter()
+            filterStrip.visibility = if (tab == "groups" && f != null) View.VISIBLE else View.GONE
+            if (f != null && tab == "groups") web.evaluateJavascript("window.__sbCount?window.__sbCount():''") { r ->
+                val count = (r ?: "").trim('"').takeIf { it.isNotBlank() && it != "null" }
+                val parts = listOfNotNull(
+                    f.getString("words").takeIf { it.isNotBlank() }, f.getString("hide").takeIf { it.isNotBlank() }?.let { "not $it" },
+                    WITHIN.entries.firstOrNull { it.value == f.getLong("within") && it.value > 0 }?.key?.lowercase(),
+                )
+                filterText.text = "Filter: ${parts.joinToString(" · ")}" + (count?.let { "\n$it" } ?: "")
+            }
+            web.postDelayed(this, 1000)
+        }
+    }
+    /** The group that is open, for searching all of it: /groups/<this>/ */
+    private fun openGroup(): String? = Regex("^/groups/([A-Za-z0-9._-]+)").find(Uri.parse(web.url ?: "").path ?: "")?.groupValues?.get(1)
+        ?.takeIf { it !in setOf("feed", "discover", "create", "joins", "search", "notifications", "you") }
+
+    private fun editFilter() {
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding((22 * dp).toInt(), (8 * dp).toInt(), (22 * dp).toInt(), 0) }
+        fun label(t: String) = box.addView(TextView(this).apply { text = t; textSize = 13f; setPadding(0, (10 * dp).toInt(), 0, 0) })
+        fun field(key: String, example: String) = EditText(this).apply {
+            setText(prefs.getString(key, "")); hint = example; textSize = 16f; maxLines = 3
+            box.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        label("Show posts with these words or times")
+        val words = field("words", "soccer, 7pm, 6-9pm")
+        val any = CheckBox(this).apply { text = "Any one of them is enough"; isChecked = prefs.getBoolean("any", false); box.addView(this) }
+        label("Hide posts with these words")
+        val hide = field("hide", "selling, full")
+        label("Posted")
+        val within = Spinner(this).apply {
+            adapter = ArrayAdapter(this@FacebookActivity, android.R.layout.simple_spinner_dropdown_item, WITHIN.keys.toList())
+            setSelection(WITHIN.values.indexOf(prefs.getLong("within", 0)).coerceAtLeast(0))
+            box.addView(this, LinearLayout.LayoutParams(-1, (48 * dp).toInt()))
+        }
+        fun save() {
+            prefs.edit().putString("words", words.text.toString().trim()).putString("hide", hide.text.toString().trim())
+                .putBoolean("any", any.isChecked).putLong("within", WITHIN.values.elementAt(within.selectedItemPosition)).apply()
+            sendFilter()
+        }
+        val group = openGroup()
+        val host = Uri.parse(web.url ?: SITE).host ?: "www.facebook.com"
+        val dialog = AlertDialog.Builder(this).setTitle("Filter group posts").setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Filter") { _, _ ->
+                save()
+                // newest first, or old posts at the top would hide the ones asked for
+                if (group != null && prefs.getLong("within", 0) > 0 && Uri.parse(web.url).path?.contains("/search") != true) web.loadUrl("https://$host/groups/$group/?sorting_setting=CHRONOLOGICAL")
+            }
+            .setNegativeButton("Cancel", null)
+        if (group != null) dialog.setNeutralButton("Search whole group") { _, _ ->
+            save()
+            val q = words.text.toString().replace(Regex("[,;\\s]+"), " ").trim()
+            if (q.isEmpty()) toast("Type a word to search for") else web.loadUrl("https://$host/groups/$group/search/?q=" + Uri.encode(q))
+        }
+        dialog.show()
+    }
+
     private fun paint() {
+        filterButton.visibility = if (tab == "groups") View.VISIBLE else View.GONE
         for ((name, b) in buttons) {
             val on = name == tab
             b.setTextColor(Color.parseColor(if (on) "#ffffff" else "#8b93a7"))
@@ -82,7 +167,7 @@ class FacebookActivity : AppCompatActivity() {
     }
 
     private fun script(): String =
-        resources.openRawResource(R.raw.fbguard).bufferedReader().use { it.readText() }
+        raw(R.raw.fbguard)
             .replace("__PATHS__", JSONObject.quote(FacebookRules.PATHS))
             .replace("__OUT__", JSONObject.quote(FacebookRules.OUT))
 
@@ -116,10 +201,24 @@ class FacebookActivity : AppCompatActivity() {
         }
         button("✕", "Back to Switchboard", 0f) { finish() }
         for ((name, label) in TABS) buttons[name] = button(label, label, 1f) { open(name) }
+        filterButton = button("🔍", "Filter group posts", 0f) { editFilter() }
         button("⋮", "Log out of Facebook", 0f) { askLogout() }
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         web = WebView(this)
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        filterText = TextView(this).apply {
+            textSize = 13f; setTextColor(Color.parseColor("#c9cede")); setPadding((14 * dp).toInt(), (6 * dp).toInt(), 0, (8 * dp).toInt())
+            setOnClickListener { editFilter() }
+        }
+        filterStrip = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setBackgroundColor(Color.parseColor("#2a2150"))
+            addView(filterText, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(TextView(this@FacebookActivity).apply {
+                text = "Clear"; textSize = 14f; setTextColor(Color.WHITE); setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                setOnClickListener { prefs.edit().clear().apply(); sendFilter(); filterStrip.visibility = View.GONE }
+            })
+        }
+        root.addView(filterStrip, LinearLayout.LayoutParams(-1, -2))
         root.addView(progress, LinearLayout.LayoutParams(-1, (3 * dp).toInt()))
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
@@ -164,6 +263,7 @@ class FacebookActivity : AppCompatActivity() {
             }
             override fun onPageFinished(view: WebView, url: String) {
                 if (!early) view.evaluateJavascript(guard, null)
+                sendFilter()
                 cm.flush()
             }
         }
@@ -200,6 +300,7 @@ class FacebookActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null).show()
     }
 
-    override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
+    override fun onResume() { super.onResume(); web.removeCallbacks(counter); web.post(counter) }
+    override fun onPause() { super.onPause(); web.removeCallbacks(counter); CookieManager.getInstance().flush() }
     override fun onDestroy() { fileCallback?.onReceiveValue(null); web.destroy(); super.onDestroy() }
 }

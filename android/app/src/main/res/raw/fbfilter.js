@@ -1,0 +1,117 @@
+// Hides the posts of a Facebook group that don't fit the filter. Only the posts Facebook has loaded can be
+// checked, so while few fit it asks for some more, slowly and a limited number of times.
+(function () {
+  if (window.top !== window || window.__sbFilter) return;
+  var spec = null, test = null, seen = null, shown = 0, checked = 0, undated = 0, asked = 0, lastAsk = 0, page = '';
+  var hidden = new Set();
+  var LISTS = /^\/groups(\/feed|\/[^\/]+(\/search|\/buy_sell_discussion)?)?\/?$/;
+  var NOT = /^\/groups\/(discover|create|joins|notifications|you)\b/;
+
+  function dateLeaf(el, now) { // a small piece of text that is only a time, possibly followed by "· Public" and icons
+    var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), n;
+    while ((n = w.nextNode())) {
+      var v = n.nodeValue;
+      if (!v || v.length > 80) continue;
+      var parts = v.split(/[·•\u2022]/);
+      for (var i = 0; i < parts.length; i++) {
+        var at = SBFilter.postedAt(parts[i], now);
+        if (at !== null) return { node: n, at: at };
+      }
+    }
+    var a = el.querySelectorAll('a[aria-label],abbr[aria-label]');
+    for (var j = 0; j < a.length && j < 12; j++) {
+      var t = SBFilter.postedAt(a[j].getAttribute('aria-label'), now);
+      if (t !== null) return { node: a[j], at: t };
+    }
+    return null;
+  }
+  function words(els, skip) {
+    var out = [];
+    els.forEach(function (el) {
+      var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), n;
+      while ((n = w.nextNode())) {
+        var own = n.parentNode.closest('[role=article]'); // comments under a post are articles inside it
+        if (n !== skip && (!own || own === el || !el.contains(own)) && !/^(SCRIPT|STYLE)$/.test(n.parentNode.nodeName)) out.push(n.nodeValue);
+      }
+    });
+    return out.join(' ');
+  }
+  function outer(list) {
+    return Array.prototype.filter.call(list, function (el) { return !Array.prototype.some.call(list, function (o) { return o !== el && o.contains(el); }); });
+  }
+  // Each post as the elements it is made of. Facebook marks posts in one of several ways; in the last one a
+  // post is spread over several elements in a row, the first of which has the time.
+  function posts(now) {
+    var units = outer(document.querySelectorAll('[data-tracking-duration-id]'));
+    if (!units.length) units = outer(document.querySelectorAll('[role=article],article'));
+    var found = [];
+    units.forEach(function (el) {
+      var d = dateLeaf(el, now);
+      if (d || el.matches('[role=article],article') || el.querySelector('[aria-label*="omment"]')) found.push({ els: [el], date: d });
+    });
+    if (found.length) return found;
+    var best = null, most = 1;
+    var boxes = document.querySelectorAll('[data-type=vscroller],[role=feed],[data-status-bar-color] > [data-mcomponent=MContainer]');
+    for (var i = 0; i < boxes.length; i++) {
+      var heads = Array.prototype.filter.call(boxes[i].children, function (c) { return dateLeaf(c, now); }).length;
+      if (heads >= most) { best = boxes[i]; most = heads + 1; }
+    }
+    if (!best) return found;
+    Array.prototype.forEach.call(best.children, function (c) {
+      var d = dateLeaf(c, now);
+      if (d) found.push({ els: [c], date: d });
+      else if (found.length) found[found.length - 1].els.push(c);
+    });
+    return found;
+  }
+  function reveal(el) { el.style.removeProperty('display'); hidden.delete(el); }
+  function clear() { hidden.forEach(reveal); }
+
+  function run() {
+    if (!spec) return;
+    if (page !== location.pathname) { page = location.pathname; asked = 0; seen = new Set(); }
+    if (!LISTS.test(page) || NOT.test(page)) { clear(); shown = checked = 0; return; }
+    var now = Date.now(), list = posts(now), keep = new Set(), hide = new Set();
+    var searching = /\/search\/?$/.test(page); // Facebook already matched the words, and shows only part of the text
+    shown = 0; undated = 0;
+    list.forEach(function (p) {
+      var text = words(p.els, p.date && p.date.node);
+      seen.add(text.slice(0, 160));
+      var ok = (searching ? test.hide : test.all)(text);
+      if (ok && spec.within) {
+        if (!p.date) undated++;
+        else ok = now - p.date.at < spec.within;
+      }
+      if (ok) shown++;
+      p.els.forEach(function (el) { (ok ? keep : hide).add(el); });
+    });
+    checked = seen.size;
+    Array.from(hidden).forEach(function (el) { if (!hide.has(el)) reveal(el); });
+    hide.forEach(function (el) {
+      if (keep.has(el)) return;
+      if (el.style.display !== 'none') el.style.setProperty('display', 'none', 'important');
+      hidden.add(el);
+    });
+    var doc = document.scrollingElement || document.documentElement;
+    if (list.length && shown < 5 && asked < 15 && now - lastAsk > 2500 && doc.scrollHeight < window.innerHeight * 2.5) {
+      asked++; lastAsk = now;
+      window.scrollTo(0, doc.scrollHeight);
+      window.dispatchEvent(new Event('scroll'));
+    }
+  }
+  window.__sbFilter = function (s) {
+    var same = JSON.stringify(s) === JSON.stringify(spec);
+    if (same) return;
+    clear();
+    spec = s; page = '';
+    if (!s) return;
+    test = { all: SBFilter.matcher(s), hide: SBFilter.matcher({ hide: s.hide }) };
+    run();
+  };
+  window.__sbCount = function () {
+    if (!spec || !LISTS.test(location.pathname) || NOT.test(location.pathname)) return '';
+    if (!checked) return 'no posts found on this page yet';
+    return 'showing ' + shown + ', checked ' + checked + (undated ? ' (' + undated + ' without a readable date)' : '');
+  };
+  setInterval(run, 600);
+})();

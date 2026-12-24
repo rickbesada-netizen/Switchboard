@@ -25,6 +25,7 @@ const QUIET_EVENTS = new Set(process.env.SB_SERVER ? ['log', 'update'] : ['log',
 
 const STATIC = {
   '/styles.css': ['renderer/styles.css', 'text/css'],
+  '/filter.js': ['renderer/filter.js', 'application/javascript'],
   '/app.js': ['renderer/app.js', 'application/javascript'],
   '/remote-shim.js': ['renderer/remote-shim.js', 'application/javascript'],
   '/vendor/supabase.js': ['renderer/vendor/supabase.js', 'application/javascript'],
@@ -202,7 +203,7 @@ class Remote {
     }
     if (p === '/' || p === '/index.html') {
       let html = fs.readFileSync(path.join(this.root, 'renderer', 'index.html'), 'utf8');
-      html = html.replace('src="vendor/supabase.js"', 'src="/vendor/supabase.js"').replace('src="remote-shim.js"', 'src="/remote-shim.js"').replace('src="app.js"', 'src="/app.js"')
+      html = html.replace('src="vendor/supabase.js"', 'src="/vendor/supabase.js"').replace('src="remote-shim.js"', 'src="/remote-shim.js"').replace('src="filter.js"', 'src="/filter.js"').replace('src="app.js"', 'src="/app.js"')
         .replace(/\.\.\/assets\//g, '/assets/')
         
         .replace('href="styles.css"', 'href="/styles.css"');

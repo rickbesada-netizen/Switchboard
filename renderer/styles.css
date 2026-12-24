@@ -210,6 +210,11 @@ table.list th { color: var(--dim); font-weight: 500; font-size: 12px; border-top
 /* modal */
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .modal-card { background: var(--bg2); border: 1px solid var(--line); border-radius: 16px; padding: 22px; width: 480px; max-width: 92vw; max-height: 90vh; overflow-y: auto; }
+.find input:not([type=checkbox]) { width: 100%; margin: 6px 0; }
+.find #fDates input { width: auto; flex: 1; min-width: 0; }
+.find .chk { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin: 2px 0 6px; }
+.hit { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); color: inherit; padding: 10px 0; cursor: pointer; font: inherit; }
+.hit .txt { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px; overflow-wrap: anywhere; white-space: pre-line; }
 .modal-card h2 { margin: 0 0 6px; font-size: 18px; }
 .modal-card .qrimg { display: block; margin: 14px auto; background: #fff; padding: 10px; border-radius: 12px; width: 300px; }
 .modal-card .code { font: 700 28px Consolas, monospace; letter-spacing: 4px; text-align: center; margin: 16px 0; }

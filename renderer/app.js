@@ -366,7 +366,7 @@ async function openRoom(id, jumpTo) {
   renderDrawer();
   renderRooms();
   call('focusRoom', id);
-  S.msgs = await call('messages', id);
+  S.msgs = await call('messages', id, jumpTo);
   renderMessages(true);
   if (jumpTo) jump(jumpTo);
   $('#input').focus();
@@ -382,6 +382,7 @@ function renderHead() {
     <div class="title" id="headTitle" title="Chat info"><b>${esc(r.name)}</b><span>${esc(netLabel(r.network))}${acc ? ' · ' + esc(acc.label) : ''}${r.isGroup ? ' · tap for members' : ''}</span></div>
     <button class="toggle ${r.ghostEffective ? 'on' : ''}" id="ghostTgl" title="Ghost read: read without sending 'Seen'">👻<span class="tl"> Ghost ${r.ghostEffective ? 'on' : 'off'}</span></button>
     <button class="toggle ${r.hideTypingEffective ? 'on' : ''}" id="typTgl" title="Hide that you're typing">⌨<span class="tl"> ${r.hideTypingEffective ? 'Typing hidden' : 'Typing shown'}</span></button>
+    <button class="icon-btn" id="findBtn" title="Search and filter messages">🔍</button>
     <button class="icon-btn" id="drawerBtn" title="Chat info">ⓘ</button>`;
 }
 $('#chatHead').addEventListener('click', async (e) => {
@@ -392,9 +393,55 @@ $('#chatHead').addEventListener('click', async (e) => {
     toast(!r.ghostEffective ? 'Ghost read on for this chat' : 'Ghost read off: they will see when you read');
   }
   if (e.target.closest('#typTgl')) await call('roomSettings', r.id, { hideTyping: !r.hideTypingEffective });
+  if (e.target.closest('#findBtn')) return showFind(r);
   if (e.target.closest('#drawerBtn, #headTitle, .avatar')) { S.drawer = !S.drawer; renderDrawer(); }
   if (e.target.closest('#backBtn')) closeChatMobile();
 });
+
+// search and filter: words, a time mentioned in the message, and when it was posted
+const POSTED = [['', 'Any time'], ['1', 'Last hour'], ['6', 'Last 6 hours'], ['24', 'Last 24 hours'], ['72', 'Last 3 days'], ['168', 'Last week'], ['720', 'Last month'], ['dates', 'Choose dates']];
+function showFind(r) {
+  const f = S.find = S.find || { words: '', hide: '', any: false, posted: '', d1: '', d2: '', groups: false };
+  modal(`<h2>Search messages</h2>
+    <div class="find">
+      <input id="fWords" placeholder="Words or times: soccer, 7pm, 6-9pm" value="${esc(f.words)}">
+      <label class="chk"><input type="checkbox" id="fAny" ${f.any ? 'checked' : ''}> Any one of them is enough</label>
+      <input id="fHide" placeholder="Hide messages with: full, cancelled" value="${esc(f.hide)}">
+      <div class="row"><span class="grow">Posted</span><select id="fPosted">${POSTED.map(([v, t]) => `<option value="${v}" ${f.posted === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="row ${f.posted === 'dates' ? '' : 'hidden'}" id="fDates"><input type="date" id="fD1" value="${esc(f.d1)}"><span>to</span><input type="date" id="fD2" value="${esc(f.d2)}"></div>
+      <div class="row"><span class="grow">Where</span><select id="fWhere"><option value="">This chat</option><option value="groups" ${f.groups ? 'selected' : ''}>All my groups</option></select></div>
+    </div>
+    <div id="fHits"></div>
+    <div class="btns" style="margin-top:14px"><button class="ghost-btn" id="fClear">Clear</button><button class="ghost-btn" data-close>Close</button></div>`);
+  let timer;
+  let turn = 0;
+  const run = async () => {
+    const mine = ++turn;
+    Object.assign(f, { words: $('#fWords').value, hide: $('#fHide').value, any: $('#fAny').checked, posted: $('#fPosted').value, d1: $('#fD1').value, d2: $('#fD2').value, groups: !!$('#fWhere').value });
+    $('#fDates').classList.toggle('hidden', f.posted !== 'dates');
+    const q = { roomId: f.groups ? null : r.id, words: f.words, hide: f.hide, any: f.any };
+    if (f.posted === 'dates') {
+      if (f.d1) q.from = new Date(f.d1 + 'T00:00').getTime();
+      if (f.d2) q.to = new Date(f.d2 + 'T23:59:59').getTime();
+    } else if (f.posted) q.from = Date.now() - Number(f.posted) * 3600000;
+    if (!f.words.trim() && !f.hide.trim() && !q.from && !q.to) { $('#fHits').innerHTML = ''; return; }
+    let html;
+    try {
+      const res = await call('find', q);
+      html = `<div class="small" style="margin:12px 0 6px">${res.total ? `${res.total} message${res.total === 1 ? '' : 's'}${res.total > res.hits.length ? `, newest ${res.hits.length} shown` : ''}` : 'Nothing fits. Only messages saved in Switchboard are searched.'}</div>`
+        + res.hits.map((h) => `<button class="hit" data-room="${esc(h.roomId)}" data-hit="${esc(h.id)}"><span class="small">${f.groups ? esc(h.roomName) + ' · ' : ''}${esc(h.senderName)} · ${new Date(h.ts).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span><span class="txt">${esc(h.body || 'Attachment')}</span></button>`).join('');
+    } catch (er) { html = `<div class="small" style="margin-top:12px">${/unknown|not available|no handler/i.test(er.message) ? 'Your server is still updating. Try again in a few minutes.' : esc(er.message)}</div>`; }
+    if (mine === turn && $('#fHits')) $('#fHits').innerHTML = html;
+  };
+  const card = $('#modalCard .find');
+  card.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => $('#fWords') && run(), 350); });
+  $('#fHits').addEventListener('click', (e) => {
+    const h = e.target.closest('[data-hit]');
+    if (h) { closeModal(); openRoom(h.dataset.room, h.dataset.hit); }
+  });
+  $('#fClear').onclick = () => { S.find = null; showFind(r); };
+  if (f.words || f.hide || f.posted) run(); else $('#fWords').focus();
+}
 
 function showFull(img) {
   const full = img.dataset.full;
