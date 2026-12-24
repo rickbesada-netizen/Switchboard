@@ -327,6 +327,9 @@ func handleCommand(ctx context.Context, cmd string, rawArgs json.RawMessage) (an
 		}
 		return map[string]any{"path": path}, nil
 
+	case "room_info":
+		return getRoomInfo(ctx, id.RoomID(str("room_id")))
+
 	case "ghost_id":
 		return mx.FormatGhostMXID(networkid.UserID(str("remote_id"))), nil
 	}

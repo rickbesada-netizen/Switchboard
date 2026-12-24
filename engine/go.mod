@@ -7,6 +7,7 @@ require (
 	go.mau.fi/mautrix-meta v0.2611.1-0.20261124192213-3fc5f7bd55ab
 	go.mau.fi/mautrix-whatsapp v0.2611.1-0.20261124204226-881ca04c24d1
 	go.mau.fi/util v0.11.2-0.20261123232031-42f343a1bef8
+	go.mau.fi/whatsmeow v0.0.0-20261116172437-19d61352436f
 	gopkg.in/yaml.v3 v3.0.1
 	maunium.net/go/mautrix v0.33.1-0.20261124203058-ef9b6a2833c4
 )
@@ -54,7 +55,6 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.mau.fi/libsignal v0.2.3 // indirect
 	go.mau.fi/webp v0.3.0 // indirect
-	go.mau.fi/whatsmeow v0.0.0-20261116172437-19d61352436f // indirect
 	go.mau.fi/zeroconfig v0.2.0 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
