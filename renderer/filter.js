@@ -90,7 +90,18 @@
     return d.getTime();
   }
 
-  const api = { matcher, postedAt, times, terms };
+  // The same as [earliest, latest]: "2d" only says it was between two and three days ago
+  function postedSpan(label, now) {
+    const at = postedAt(label, now);
+    if (at === null) return null;
+    const s = fold(label).replace(/[^\x20-\x7e]/g, ' ').trim();
+    const x = /^(?:\d{1,3}|an?) ?([a-z]+)( ago)?$/.exec(s);
+    if (x) return [at - UNIT[/^mo/.test(x[1]) ? 'mo' : x[1][0]], at];
+    if (/:\d{2}/.test(s) || /now$/.test(s)) return [at, at + 59999];
+    return [new Date(at).setHours(0, 0, 0, 0), new Date(at).setHours(23, 59, 59, 999)]; // only a date
+  }
+
+  const api = { matcher, postedAt, postedSpan, times, terms };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SBFilter = api;
 })(typeof window !== 'undefined' ? window : globalThis);

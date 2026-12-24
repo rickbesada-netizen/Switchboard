@@ -44,9 +44,10 @@ class FacebookActivity : AppCompatActivity() {
         private val TABS = linkedMapOf("marketplace" to "Marketplace", "groups" to "Groups")
         private var separated = false
         private const val HOUR = 3600000L
+        private const val CHOOSE = -1L
         private val WITHIN = linkedMapOf(
             "Any time" to 0L, "Last hour" to HOUR, "Last 6 hours" to 6 * HOUR, "Last 24 hours" to 24 * HOUR,
-            "Last 3 days" to 72 * HOUR, "Last week" to 168 * HOUR, "Last month" to 720 * HOUR,
+            "Last 3 days" to 72 * HOUR, "Last week" to 168 * HOUR, "Last month" to 720 * HOUR, "Choose dates and times" to CHOOSE,
         )
     }
 
@@ -90,8 +91,38 @@ class FacebookActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("fbfilter", MODE_PRIVATE) }
     private fun filter(): JSONObject? = JSONObject()
         .put("words", prefs.getString("words", "")).put("hide", prefs.getString("hide", ""))
-        .put("any", prefs.getBoolean("any", false)).put("within", prefs.getLong("within", 0))
-        .takeIf { it.getString("words").isNotBlank() || it.getString("hide").isNotBlank() || it.getLong("within") > 0 }
+        .put("any", prefs.getBoolean("any", false)).put("within", maxOf(0L, prefs.getLong("within", 0)))
+        .put("from", if (prefs.getLong("within", 0) == CHOOSE) prefs.getLong("from", 0) else 0L)
+        .put("to", if (prefs.getLong("within", 0) == CHOOSE) prefs.getLong("to", 0) else 0L)
+        .takeIf { it.getString("words").isNotBlank() || it.getString("hide").isNotBlank() || timed(it) }
+    private fun timed(f: JSONObject) = f.getLong("within") > 0 || f.getLong("from") > 0 || f.getLong("to") > 0
+    private fun moment(ms: Long): String = java.text.SimpleDateFormat("EEE d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(ms))
+    /** Asks for a date and then a time */
+    private fun pickMoment(start: Long, endOfDay: Boolean, done: (Long) -> Unit) {
+        val c = java.util.Calendar.getInstance()
+        if (start > 0) c.timeInMillis = start
+        else { c.set(java.util.Calendar.HOUR_OF_DAY, if (endOfDay) 23 else 0); c.set(java.util.Calendar.MINUTE, if (endOfDay) 59 else 0) }
+        android.app.DatePickerDialog(this, { _, y, m, d ->
+            android.app.TimePickerDialog(this, { _, h, min ->
+                c.set(y, m, d, h, min, if (endOfDay) 59 else 0)
+                c.set(java.util.Calendar.MILLISECOND, 0)
+                done(c.timeInMillis)
+            }, c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), false).show()
+        }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH))
+            .apply { datePicker.maxDate = System.currentTimeMillis() }.show()
+    }
+    /** Facebook's own search can be told the days too; the filter then does the exact times */
+    private fun searchDays(f: JSONObject?): String {
+        if (f == null || !timed(f)) return ""
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val now = System.currentTimeMillis()
+        val a = day.format(java.util.Date(if (f.getLong("within") > 0) now - f.getLong("within") else f.getLong("from").takeIf { it > 0 } ?: 1072915200000L))
+        val b = day.format(java.util.Date(f.getLong("to").takeIf { it > 0 } ?: now))
+        val args = JSONObject().put("start_year", a.take(4)).put("start_month", a.take(7)).put("start_day", a)
+            .put("end_year", b.take(4)).put("end_month", b.take(7)).put("end_day", b)
+        val all = JSONObject().put("rp_creation_time:0", JSONObject().put("name", "creation_time").put("args", args.toString()).toString())
+        return "&filters=" + Uri.encode(android.util.Base64.encodeToString(all.toString().toByteArray(), android.util.Base64.NO_WRAP))
+    }
     private fun raw(id: Int) = resources.openRawResource(id).bufferedReader().use { it.readText() }
     private val filterScript by lazy { assets.open("ui/filter.js").bufferedReader().use { it.readText() } + "\n" + raw(R.raw.fbfilter) }
     private fun sendFilter() {
@@ -106,6 +137,7 @@ class FacebookActivity : AppCompatActivity() {
                 val parts = listOfNotNull(
                     f.getString("words").takeIf { it.isNotBlank() }, f.getString("hide").takeIf { it.isNotBlank() }?.let { "not $it" },
                     WITHIN.entries.firstOrNull { it.value == f.getLong("within") && it.value > 0 }?.key?.lowercase(),
+                    f.getLong("from").takeIf { it > 0 }?.let { "from ${moment(it)}" }, f.getLong("to").takeIf { it > 0 }?.let { "to ${moment(it)}" },
                 )
                 filterText.text = "Filter: ${parts.joinToString(" · ")}" + (count?.let { "\n$it" } ?: "")
             }
@@ -135,7 +167,27 @@ class FacebookActivity : AppCompatActivity() {
             setSelection(WITHIN.values.indexOf(prefs.getLong("within", 0)).coerceAtLeast(0))
             box.addView(this, LinearLayout.LayoutParams(-1, (48 * dp).toInt()))
         }
+        var from = prefs.getLong("from", 0)
+        var to = prefs.getLong("to", 0)
+        val range = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; box.addView(this, LinearLayout.LayoutParams(-1, -2)) }
+        fun edge(name: String, end: Boolean) = android.widget.Button(this).apply {
+            isAllCaps = false
+            fun show() { val v = if (end) to else from; text = "$name: " + if (v > 0) moment(v) else "tap to choose" }
+            show()
+            setOnClickListener { pickMoment(if (end) to else from, end) { if (end) to = it else from = it; show() } }
+            range.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        edge("From", false)
+        edge("To", true)
+        within.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, i: Int, id: Long) {
+                range.visibility = if (WITHIN.values.elementAt(i) == CHOOSE) View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
         fun save() {
+            if (from > 0 && to > 0 && from > to) { val x = from; from = to; to = x }
+            prefs.edit().putLong("from", from).putLong("to", to).apply()
             prefs.edit().putString("words", words.text.toString().trim()).putString("hide", hide.text.toString().trim())
                 .putBoolean("any", any.isChecked).putLong("within", WITHIN.values.elementAt(within.selectedItemPosition)).apply()
             sendFilter()
@@ -146,13 +198,13 @@ class FacebookActivity : AppCompatActivity() {
             .setPositiveButton("Filter") { _, _ ->
                 save()
                 // newest first, or old posts at the top would hide the ones asked for
-                if (group != null && prefs.getLong("within", 0) > 0 && Uri.parse(web.url).path?.contains("/search") != true) web.loadUrl("https://$host/groups/$group/?sorting_setting=CHRONOLOGICAL")
+                if (group != null && filter()?.let { timed(it) } == true && Uri.parse(web.url).path?.contains("/search") != true) web.loadUrl("https://$host/groups/$group/?sorting_setting=CHRONOLOGICAL")
             }
             .setNegativeButton("Cancel", null)
         if (group != null) dialog.setNeutralButton("Search whole group") { _, _ ->
             save()
             val q = words.text.toString().replace(Regex("[,;\\s]+"), " ").trim()
-            if (q.isEmpty()) toast("Type a word to search for") else web.loadUrl("https://$host/groups/$group/search/?q=" + Uri.encode(q))
+            if (q.isEmpty()) toast("Type a word to search for") else web.loadUrl("https://$host/groups/$group/search/?q=" + Uri.encode(q) + searchDays(filter()))
         }
         dialog.show()
     }

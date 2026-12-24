@@ -399,7 +399,7 @@ $('#chatHead').addEventListener('click', async (e) => {
 });
 
 // search and filter: words, a time mentioned in the message, and when it was posted
-const POSTED = [['', 'Any time'], ['1', 'Last hour'], ['6', 'Last 6 hours'], ['24', 'Last 24 hours'], ['72', 'Last 3 days'], ['168', 'Last week'], ['720', 'Last month'], ['dates', 'Choose dates']];
+const POSTED = [['', 'Any time'], ['1', 'Last hour'], ['6', 'Last 6 hours'], ['24', 'Last 24 hours'], ['72', 'Last 3 days'], ['168', 'Last week'], ['720', 'Last month'], ['dates', 'Choose dates and times']];
 function showFind(r) {
   const f = S.find = S.find || { words: '', hide: '', any: false, posted: '', d1: '', d2: '', groups: false };
   modal(`<h2>Search messages</h2>
@@ -408,7 +408,7 @@ function showFind(r) {
       <label class="chk"><input type="checkbox" id="fAny" ${f.any ? 'checked' : ''}> Any one of them is enough</label>
       <input id="fHide" placeholder="Hide messages with: full, cancelled" value="${esc(f.hide)}">
       <div class="row"><span class="grow">Posted</span><select id="fPosted">${POSTED.map(([v, t]) => `<option value="${v}" ${f.posted === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-      <div class="row ${f.posted === 'dates' ? '' : 'hidden'}" id="fDates"><input type="date" id="fD1" value="${esc(f.d1)}"><span>to</span><input type="date" id="fD2" value="${esc(f.d2)}"></div>
+      <div class="row ${f.posted === 'dates' ? '' : 'hidden'}" id="fDates"><label>From <input type="datetime-local" id="fD1" value="${esc(f.d1)}"></label><label>To <input type="datetime-local" id="fD2" value="${esc(f.d2)}"></label></div>
       <div class="row"><span class="grow">Where</span><select id="fWhere"><option value="">This chat</option><option value="groups" ${f.groups ? 'selected' : ''}>All my groups</option></select></div>
     </div>
     <div id="fHits"></div>
@@ -421,8 +421,8 @@ function showFind(r) {
     $('#fDates').classList.toggle('hidden', f.posted !== 'dates');
     const q = { roomId: f.groups ? null : r.id, words: f.words, hide: f.hide, any: f.any };
     if (f.posted === 'dates') {
-      if (f.d1) q.from = new Date(f.d1 + 'T00:00').getTime();
-      if (f.d2) q.to = new Date(f.d2 + 'T23:59:59').getTime();
+      if (f.d1) q.from = new Date(f.d1).getTime();
+      if (f.d2) q.to = new Date(f.d2).getTime() + 59999;
     } else if (f.posted) q.from = Date.now() - Number(f.posted) * 3600000;
     if (!f.words.trim() && !f.hide.trim() && !q.from && !q.to) { $('#fHits').innerHTML = ''; return; }
     let html;

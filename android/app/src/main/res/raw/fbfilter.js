@@ -2,7 +2,7 @@
 // checked, so while few fit it asks for some more, slowly and a limited number of times.
 (function () {
   if (window.top !== window || window.__sbFilter) return;
-  var spec = null, test = null, seen = null, shown = 0, checked = 0, undated = 0, asked = 0, lastAsk = 0, page = '';
+  var spec = null, test = null, seen = null, shown = 0, checked = 0, undated = 0, oldest = 0, asked = 0, lastAsk = 0, page = '';
   var hidden = new Set();
   var LISTS = /^\/groups(\/feed|\/[^\/]+(\/search|\/buy_sell_discussion)?)?\/?$/;
   var NOT = /^\/groups\/(discover|create|joins|notifications|you)\b/;
@@ -14,14 +14,14 @@
       if (!v || v.length > 80) continue;
       var parts = v.split(/[·•\u2022]/);
       for (var i = 0; i < parts.length; i++) {
-        var at = SBFilter.postedAt(parts[i], now);
-        if (at !== null) return { node: n, at: at };
+        var at = SBFilter.postedSpan(parts[i], now);
+        if (at) return { node: n, at: at };
       }
     }
     var a = el.querySelectorAll('a[aria-label],abbr[aria-label]');
     for (var j = 0; j < a.length && j < 12; j++) {
-      var t = SBFilter.postedAt(a[j].getAttribute('aria-label'), now);
-      if (t !== null) return { node: a[j], at: t };
+      var t = SBFilter.postedSpan(a[j].getAttribute('aria-label'), now);
+      if (t) return { node: a[j], at: t };
     }
     return null;
   }
@@ -69,18 +69,20 @@
 
   function run() {
     if (!spec) return;
-    if (page !== location.pathname) { page = location.pathname; asked = 0; seen = new Set(); }
+    if (page !== location.pathname) { page = location.pathname; asked = 0; oldest = 0; seen = new Set(); }
     if (!LISTS.test(page) || NOT.test(page)) { clear(); shown = checked = 0; return; }
     var now = Date.now(), list = posts(now), keep = new Set(), hide = new Set();
     var searching = /\/search\/?$/.test(page); // Facebook already matched the words, and shows only part of the text
     shown = 0; undated = 0;
+    var from = spec.within > 0 ? now - spec.within + 1 : spec.from || 0, to = spec.to || Infinity, timed = from > 0 || to < Infinity;
     list.forEach(function (p) {
       var text = words(p.els, p.date && p.date.node);
       seen.add(text.slice(0, 160));
       var ok = (searching ? test.hide : test.all)(text);
-      if (ok && spec.within) {
+      if (p.date && (!oldest || p.date.at[1] < oldest)) oldest = p.date.at[1];
+      if (ok && timed) {
         if (!p.date) undated++;
-        else ok = now - p.date.at < spec.within;
+        else ok = p.date.at[1] >= from && p.date.at[0] <= to;
       }
       if (ok) shown++;
       p.els.forEach(function (el) { (ok ? keep : hide).add(el); });
@@ -93,7 +95,7 @@
       hidden.add(el);
     });
     var doc = document.scrollingElement || document.documentElement;
-    if (list.length && shown < 5 && asked < 15 && now - lastAsk > 2500 && doc.scrollHeight < window.innerHeight * 2.5) {
+    if (list.length && shown < 5 && asked < (spec.to ? 40 : 15) && now - lastAsk > 2500 && doc.scrollHeight < window.innerHeight * 2.5) {
       asked++; lastAsk = now;
       window.scrollTo(0, doc.scrollHeight);
       window.dispatchEvent(new Event('scroll'));
@@ -111,7 +113,8 @@
   window.__sbCount = function () {
     if (!spec || !LISTS.test(location.pathname) || NOT.test(location.pathname)) return '';
     if (!checked) return 'no posts found on this page yet';
-    return 'showing ' + shown + ', checked ' + checked + (undated ? ' (' + undated + ' without a readable date)' : '');
+    var back = oldest ? ' back to ' + new Date(oldest).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
+    return 'showing ' + shown + ', checked ' + checked + back + (undated ? ' (' + undated + ' without a readable date)' : '');
   };
   setInterval(run, 600);
 })();
