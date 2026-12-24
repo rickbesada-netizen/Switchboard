@@ -344,6 +344,7 @@ $('#search').addEventListener('input', (e) => {
 
 // ------------------------------------------------------------------ chat
 function closeChatMobile() {
+  if (S.drawer) { S.drawer = false; return renderDrawer(); } // back from the info page to the chat
   document.body.classList.remove('chat-open');
   S.drawer = false;
   renderDrawer();
@@ -355,6 +356,7 @@ async function openRoom(id, jumpTo) {
   if (S.view !== 'inbox') showView('inbox');
   S.current = id;
   document.body.classList.add('chat-open');
+  if (window.innerWidth <= 820) S.drawer = false;
   S.replyTo = null;
   S.editing = null;
   renderReply();
@@ -377,7 +379,7 @@ function renderHead() {
   if (!r) return;
   const acc = account(r.accountId);
   $('#chatHead').innerHTML = `<button class="icon-btn mobile-only" id="backBtn">←</button>${avatarHtml(r.name, r.avatar, r.network, 38)}
-    <div class="title"><b>${esc(r.name)}</b><span>${esc(netLabel(r.network))}${acc ? ' · ' + esc(acc.label) : ''}${r.isGroup ? ' · group' : ''}</span></div>
+    <div class="title" id="headTitle" title="Chat info"><b>${esc(r.name)}</b><span>${esc(netLabel(r.network))}${acc ? ' · ' + esc(acc.label) : ''}${r.isGroup ? ' · tap for members' : ''}</span></div>
     <button class="toggle ${r.ghostEffective ? 'on' : ''}" id="ghostTgl" title="Ghost read: read without sending 'Seen'">👻<span class="tl"> Ghost ${r.ghostEffective ? 'on' : 'off'}</span></button>
     <button class="toggle ${r.hideTypingEffective ? 'on' : ''}" id="typTgl" title="Hide that you're typing">⌨<span class="tl"> ${r.hideTypingEffective ? 'Typing hidden' : 'Typing shown'}</span></button>
     <button class="icon-btn" id="drawerBtn" title="Chat info">ⓘ</button>`;
@@ -390,10 +392,16 @@ $('#chatHead').addEventListener('click', async (e) => {
     toast(!r.ghostEffective ? 'Ghost read on for this chat' : 'Ghost read off: they will see when you read');
   }
   if (e.target.closest('#typTgl')) await call('roomSettings', r.id, { hideTyping: !r.hideTypingEffective });
-  if (e.target.closest('#drawerBtn')) { S.drawer = !S.drawer; renderDrawer(); }
+  if (e.target.closest('#drawerBtn, #headTitle, .avatar')) { S.drawer = !S.drawer; renderDrawer(); }
   if (e.target.closest('#backBtn')) closeChatMobile();
 });
 
+function showFull(img) {
+  const full = img.dataset.full;
+  const show = (u) => { $('#lightbox').innerHTML = `<img src="${u}">`; $('#lightbox').classList.remove('hidden'); };
+  if (full.startsWith('sbrelay:') && window.sbResolveMedia) window.sbResolveMedia(full.slice(8)).then(show).catch(() => show(img.src));
+  else show(full);
+}
 function mediaHtml(m) {
   const full = mxc(m.url);
   const thumb = mxc(m.url, true);
@@ -484,11 +492,7 @@ $('#messages').addEventListener('click', async (e) => {
   }
   const img = e.target.closest('img.media');
   if (img) {
-    const full = img.dataset.full;
-    const show = (u) => { $('#lightbox').innerHTML = `<img src="${u}">`; $('#lightbox').classList.remove('hidden'); };
-    if (full.startsWith('sbrelay:') && window.sbResolveMedia) window.sbResolveMedia(full.slice(8)).then(show).catch(() => show(img.src));
-    else show(full);
-    return;
+    return showFull(img);
   }
   const fileEl = e.target.closest('[data-save]');
   if (fileEl) {
@@ -630,6 +634,67 @@ $('#scheduleBtn').addEventListener('click', () => {
   };
 });
 
+// chat info: members, admins, description and rules
+const ROLE = { owner: 'Group creator', admin: 'Admin', mod: 'Moderator' };
+const INFO_SHORT = 12;
+function infoFor(r) {
+  const i = S.info;
+  if (i && i.id === r.id && (i.loading || Date.now() - i.at < 60000)) return i;
+  const next = { id: r.id, at: Date.now(), loading: true, data: i && i.id === r.id ? i.data : null, q: i && i.id === r.id ? i.q : '', all: !!(i && i.id === r.id && i.all) };
+  S.info = next;
+  call('roomInfo', r.id).then((d) => { next.data = d; }, (e) => { next.error = e.message; }).then(() => {
+    next.loading = false;
+    if (S.info === next && S.drawer && S.current === r.id && !(document.activeElement && document.activeElement.id === 'dNote')) renderDrawer();
+  });
+  return next;
+}
+function memberRow(m) {
+  const name = m.me ? 'You' : m.name;
+  const sub = m.phone && m.phone !== name ? m.phone : '';
+  return `<div class="member" data-member="${esc(m.id)}">${avatarHtml(m.name, m.avatar, null, 40)}<div class="who"><b>${esc(name)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>${ROLE[m.role] ? `<span class="role ${m.role}">${ROLE[m.role]}</span>` : ''}</div>`;
+}
+function membersHtml(i) {
+  const q = i.q.trim().toLowerCase();
+  const digits = q.replace(/\D/g, '').replace(/^0+/, ''); // 04… is saved as +614…
+  const list = i.data.members.filter((m) => !q || `${m.me ? 'you ' : ''}${m.name} ${ROLE[m.role] || ''}`.toLowerCase().includes(q) || (digits.length > 2 && m.phone.replace(/\D/g, '').includes(digits)));
+  const shown = i.all || q ? list.slice(0, 1500) : list.slice(0, INFO_SHORT);
+  return (shown.map(memberRow).join('') || '<div class="small">Nobody by that name</div>')
+    + (!q && shown.length < list.length ? `<button class="ghost-btn" id="dAllMembers">Show all ${list.length}</button>` : '');
+}
+function rulesHtml(x) {
+  if (!x) return '';
+  const days = x.disappear / 86400;
+  const rows = [
+    ['Send messages', x.admins_send ? 'Only admins' : 'Everyone'],
+    ['Edit group info', x.admins_edit ? 'Only admins' : 'Everyone'],
+    ['Add members', x.admins_add ? 'Only admins' : 'Everyone'],
+    ['Admins approve new members', x.approval ? 'On' : 'Off'],
+    ['Disappearing messages', !x.disappear ? 'Off' : days >= 1 ? `${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}` : `${Math.max(1, Math.round(x.disappear / 3600))} h`],
+  ];
+  return `<div class="sect"><label>Group rules</label>${rows.map(([a, b]) => `<div class="row"><span class="grow">${a}</span><span class="small">${b}</span></div>`).join('')}</div>`;
+}
+function infoHtml(r, i) {
+  const d = i.data;
+  if (!d) return `<div class="sect small">${i.loading ? 'Loading members and details…' : 'Could not load the details: ' + esc(i.error || 'unknown error')}</div>`;
+  const them = !d.group && d.members.find((m) => !m.me);
+  const sh = d.shared;
+  let h = '';
+  if (them && them.phone) h += `<div class="sect"><label>Phone</label><div class="row"><span class="grow">${esc(them.phone)}</span><button class="ghost-btn" data-copy="${esc(them.phone)}">Copy</button></div></div>`;
+  if (d.about) h += `<div class="sect"><label>About</label><div class="desc">${linkify(d.about)}</div></div>`;
+  if (d.topic) h += `<div class="sect"><label>Description</label><div class="desc">${linkify(d.topic)}</div></div>`;
+  if (d.created) h += `<div class="small" style="margin-top:10px">Created ${d.creator ? `by ${esc(d.creator)} ` : ''}on ${new Date(d.created).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' })}</div>`;
+  if (sh.media.length) h += `<div class="sect"><label>Photos and videos</label><div class="shots">${sh.media.map((m) => (m.type === 'm.image' ? `<img src="${mxc(m.url, true)}" data-full="${mxc(m.url)}" alt="">` : `<button data-jump="${esc(m.id)}" title="Video">▶</button>`)).join('')}</div></div>`;
+  if (sh.links.length || sh.files.length) h += `<div class="sect"><label>Links and files</label>${sh.links.map((l) => `<div class="shared">🔗 <a href="${esc(l.url)}" target="_blank">${esc(l.url)}</a></div>`).join('')}${sh.files.map((f) => `<div class="shared" data-jump="${esc(f.id)}">📄 ${esc(f.name)}</div>`).join('')}</div>`;
+  if (d.group) {
+    h += `<div class="sect"><label>${d.count} member${d.count === 1 ? '' : 's'}</label>
+      ${d.live ? '' : `<div class="small" style="margin-bottom:8px">${r.network === 'whatsapp' ? 'Could not reach WhatsApp just now. This is the list as last seen.' : 'As last seen by Switchboard.'}</div>`}
+      ${d.members.length > INFO_SHORT ? `<input id="dMemberQ" placeholder="Search members" value="${esc(i.q)}">` : ''}
+      <div id="dMembers">${membersHtml(i)}</div></div>`;
+    h += rulesHtml(d.rules);
+  }
+  return h;
+}
+
 // drawer
 function renderDrawer() {
   const d = $('#drawer');
@@ -638,8 +703,16 @@ function renderDrawer() {
   d.classList.remove('hidden');
   const acc = account(r.accountId);
   const tri = (v) => (v === null || v === undefined ? 'default' : v ? 'on' : 'off');
+  const info = infoFor(r);
+  const group = info.data ? info.data.group : r.isGroup;
+  const sameRoom = d.dataset.room === r.id;
+  const top = sameRoom ? d.scrollTop : 0;
+  const typing = sameRoom && document.activeElement && document.activeElement.id === 'dMemberQ' ? document.activeElement.selectionStart : null;
+  d.dataset.room = r.id;
   d.innerHTML = `
-    <div style="display:flex;gap:12px;align-items:center">${avatarHtml(r.name, r.avatar, r.network, 52)}<div><h3>${esc(r.name)}</h3><div class="small">${esc(netLabel(r.network))}${acc ? ' · ' + esc(acc.label) : ''}</div></div></div>
+    <div class="info-bar"><button class="icon-btn" id="dClose" title="Back to the chat">←</button><b>${group ? 'Group info' : 'Contact info'}</b></div>
+    <div class="info-top">${avatarHtml(r.name, r.avatar, r.network, 104)}<h3>${esc(r.name)}</h3><div class="small">${group ? 'Group' + (info.data ? ` · ${info.data.count} members` : '') + ' · ' : ''}${esc(netLabel(r.network))}${acc ? ' · ' + esc(acc.label) : ''}</div></div>
+    ${infoHtml(r, info)}
     <div class="sect"><label>Privacy for this chat</label>
       <div class="row"><span class="grow">Ghost read</span><select id="dGhost"><option value="default">Default (${S.st.settings.ghostRead ? 'on' : 'off'})</option><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="row"><span class="grow">Hide typing</span><select id="dTyping"><option value="default">Default (${S.st.settings.hideTyping ? 'on' : 'off'})</option><option value="on">On</option><option value="off">Off</option></select></div>
@@ -654,7 +727,14 @@ function renderDrawer() {
     <div class="sect"><label>Export chat</label><div class="btns"><button class="ghost-btn" data-exp="txt">Text</button><button class="ghost-btn" data-exp="csv">CSV</button><button class="ghost-btn" data-exp="json">JSON</button></div></div>`;
   $('#dGhost').value = tri(r.ghost);
   $('#dTyping').value = tri(r.hideTyping);
+  d.scrollTop = top;
+  if (typing !== null && $('#dMemberQ')) { $('#dMemberQ').focus(); $('#dMemberQ').setSelectionRange(typing, typing); }
 }
+$('#drawer').addEventListener('input', (e) => {
+  if (e.target.id !== 'dMemberQ' || !S.info || !S.info.data) return;
+  S.info.q = e.target.value;
+  $('#dMembers').innerHTML = membersHtml(S.info);
+});
 const triVal = (v) => (v === 'default' ? null : v === 'on');
 $('#drawer').addEventListener('change', async (e) => {
   const r = curRoom();
@@ -668,6 +748,22 @@ $('#drawer').addEventListener('click', async (e) => {
   const r = curRoom();
   if (!r) return;
   try {
+    if (e.target.closest('#dClose')) { S.drawer = false; return renderDrawer(); }
+    if (e.target.id === 'dAllMembers') { S.info.all = true; $('#dMembers').innerHTML = membersHtml(S.info); return; }
+    const shot = e.target.closest('.shots img');
+    if (shot) return showFull(shot);
+    const j = e.target.closest('[data-jump]');
+    if (j) { if (window.innerWidth <= 820) { S.drawer = false; renderDrawer(); } return jump(j.dataset.jump); }
+    const cp = e.target.closest('[data-copy]');
+    if (cp) { await navigator.clipboard.writeText(cp.dataset.copy); return toast('Copied'); }
+    const row = e.target.closest('[data-member]');
+    if (row) {
+      const m = S.info.data.members.find((x) => x.id === row.dataset.member);
+      if (!m || m.me) return;
+      if (m.dm && S.rooms.has(m.dm)) return openRoom(m.dm);
+      if (m.phone) { await navigator.clipboard.writeText(m.phone); return toast(`No chat with ${m.name} yet. Number copied`); }
+      return toast(`No private chat with ${m.name} yet`);
+    }
     if (e.target.id === 'dMarkRead') { await call('markReadOnPlatform', r.id); toast('Marked as read on ' + netLabel(r.network)); }
     if (e.target.id === 'dPin') await call('roomSettings', r.id, { pinned: !r.pinned });
     if (e.target.id === 'dStash') { await call('roomSettings', r.id, { stash: !r.stash }); toast(r.stash ? 'Chat moved back to the inbox' : 'Chat hidden. Find it under Folders → Hidden'); }

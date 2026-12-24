@@ -13,6 +13,7 @@ const social = require('./src/social');
 const { Remote, lanAddresses } = require('./src/remote');
 const { Cloud } = require('./src/cloud');
 const { Link } = require('./src/link');
+const RoomInfo = require('./src/roominfo');
 const os = require('os');
 
 protocol.registerSchemesAsPrivileged([
@@ -796,6 +797,14 @@ function setupIpc() {
   handle('messages', (roomId) => {
     const r = store.room(roomId);
     return store.messages(roomId).slice(-400).map((m) => msgOut(r, m));
+  });
+  handle('roomInfo', async (roomId) => {
+    const r = store.rooms[roomId];
+    if (!r) throw new Error('Chat not found');
+    const acc = roomAccount(r);
+    const fetched = await matrix.roomInfo(roomId).catch((e) => { log(`Chat info: ${e.message}`); return null; });
+    const rooms = Object.values(store.rooms).filter((x) => !roomHidden(x) && (roomAccount(x) || {}).id === (acc && acc.id));
+    return RoomInfo.build(r, fetched, store.messages(roomId), { isMe: (u) => u === matrix.userId || isMe(u), others, memberName, rooms });
   });
   handle('search', (q) => {
     const needle = String(q || '').toLowerCase();

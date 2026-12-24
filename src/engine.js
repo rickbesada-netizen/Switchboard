@@ -301,6 +301,11 @@ class Engine extends EventEmitter {
   receipt(roomId, eventId) {
     return this.roomCall(roomId, 'receipt', { event_id: eventId });
   }
+  roomInfo(roomId) {
+    const acc = this.accountOfRoom(roomId);
+    if (!acc || !this.procs[acc] || !this.procs[acc].ready) return Promise.reject(new Error('The account is not running'));
+    return this.roomCall(roomId, 'room_info', {}, 30000);
+  }
   typing(roomId, on) {
     return this.roomCall(roomId, 'typing', { typing: !!on });
   }
