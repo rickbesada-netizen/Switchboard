@@ -116,5 +116,35 @@
     var back = oldest ? ' back to ' + new Date(oldest).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
     return 'showing ' + shown + ', checked ' + checked + back + (undated ? ' (' + undated + ' without a readable date)' : '');
   };
+  // What a post says: the text after its time (so not the writer's name) and before its buttons.
+  var UI = /^(like|comment|share|send|reply|react|save|follow|join|see more|see less|see translation|public|private group|public group|author|admin|moderator|top contributor|all reactions:?|write a.*comment.*|\d+ ?(comments?|shares?|likes?|reactions?)?)$/i;
+  var END = /^(like|comment|share|send|all reactions:?|write a.*comment.*|\d+ (comments?|shares?))$/i;
+  function said(p) {
+    var out = [], done = false, date = p.date.node;
+    p.els.forEach(function (el) {
+      var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), n;
+      while (!done && (n = w.nextNode())) {
+        var own = n.parentNode.closest('[role=article]');
+        if (own && own !== el && el.contains(own)) continue; // comments
+        if (n === date || date.contains(n) || !(date.compareDocumentPosition(n) & 4) || /^(SCRIPT|STYLE)$/.test(n.parentNode.nodeName)) continue;
+        var t = n.nodeValue.replace(/[\uE000-\uF8FF]|[\uDB80-\uDBFF][\uDC00-\uDFFF]/g, '').replace(/\s+/g, ' ').trim();
+        if (END.test(t) && out.length) done = true;
+        else if (t && !UI.test(t) && /[a-z0-9]/i.test(t)) out.push(t);
+      }
+    });
+    return out.join(' ').replace(/[\s.\u2026]*see (more|less)$/i, '').slice(0, 500);
+  }
+  // The posts already loaded on this page since a moment, for the "Radar" button. Never loads more.
+  window.__sbPosts = function (since) {
+    var now = Date.now(), out = [];
+    posts(now).forEach(function (p) {
+      if (!p.date) return;
+      var a = p.date.at[0], b = p.date.at[1], rough = b - a > 120000;
+      if (b - a > 3700000 || b < since) return; // only a date, or too old
+      var text = said(p);
+      if (text) out.push({ text: text, time: Math.min(now, Math.round(rough ? Math.max(since, (a + b) / 2) : b)), rough: rough });
+    });
+    return out.slice(0, 100);
+  };
   setInterval(run, 600);
 })();

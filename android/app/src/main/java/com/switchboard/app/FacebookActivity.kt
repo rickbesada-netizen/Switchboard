@@ -86,6 +86,7 @@ class FacebookActivity : AppCompatActivity() {
 
     // ---- filter on Groups
     private lateinit var filterButton: TextView
+    private lateinit var radarButton: TextView
     private lateinit var filterStrip: LinearLayout
     private lateinit var filterText: TextView
     private val prefs by lazy { getSharedPreferences("fbfilter", MODE_PRIVATE) }
@@ -209,8 +210,26 @@ class FacebookActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    /** Hands today's posts that are loaded in the open group to the Inspector Radar app. Only ever runs on a tap. */
+    private fun sendToRadar() {
+        if (openGroup() == null || !FacebookRules.isFacebook(web.url)) { toast("Open the group first"); return }
+        val midnight = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        web.evaluateJavascript("$filterScript\n;JSON.stringify(window.__sbPosts($midnight));") { r ->
+            val posts = try { org.json.JSONTokener(r ?: "").nextValue() as? String } catch (_: org.json.JSONException) { null }
+            val count = try { org.json.JSONArray(posts ?: "[]").length() } catch (_: org.json.JSONException) { 0 }
+            if (count == 0) { toast("No posts from today on this page. Scroll down to load some, then try again"); return@evaluateJavascript }
+            try {
+                startActivity(Intent("app.inspectorradar.POSTS").setClassName("app.inspectorradar", "app.inspectorradar.MainActivity").putExtra("posts", posts))
+                toast("Sent $count ${if (count == 1) "post" else "posts"} to Inspector Radar")
+            } catch (_: android.content.ActivityNotFoundException) { toast("Install or update Inspector Radar first") }
+        }
+    }
+
     private fun paint() {
         filterButton.visibility = if (tab == "groups") View.VISIBLE else View.GONE
+        radarButton.visibility = filterButton.visibility
         for ((name, b) in buttons) {
             val on = name == tab
             b.setTextColor(Color.parseColor(if (on) "#ffffff" else "#8b93a7"))
@@ -254,6 +273,7 @@ class FacebookActivity : AppCompatActivity() {
         button("✕", "Back to Switchboard", 0f) { finish() }
         for ((name, label) in TABS) buttons[name] = button(label, label, 1f) { open(name) }
         filterButton = button("🔍", "Filter group posts", 0f) { editFilter() }
+        radarButton = button("📍", "Send to Inspector Radar", 0f) { sendToRadar() }
         button("⋮", "Log out of Facebook", 0f) { askLogout() }
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         web = WebView(this)
