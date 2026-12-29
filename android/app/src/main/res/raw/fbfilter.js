@@ -119,7 +119,7 @@
   // What a post says: the text after its time (so not the writer's name) and before its buttons.
   var UI = /^(like|comment|share|send|reply|react|save|follow|join|see more|see less|see translation|public|private group|public group|author|admin|moderator|top contributor|all reactions:?|write a.*comment.*|\d+ ?(comments?|shares?|likes?|reactions?)?)$/i;
   var END = /^(like|comment|share|send|all reactions:?|write a.*comment.*|\d+ (comments?|shares?))$/i;
-  function said(p) {
+  function said(p, most) {
     var out = [], done = false, date = p.date.node;
     p.els.forEach(function (el) {
       var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), n;
@@ -132,7 +132,7 @@
         else if (t && !UI.test(t) && /[a-z0-9]/i.test(t)) out.push(t);
       }
     });
-    return out.join(' ').replace(/[\s.\u2026]*see (more|less)$/i, '').slice(0, 500);
+    return out.join(' ').replace(/[\s.\u2026]*see (more|less)$/i, '').slice(0, most || 500);
   }
   // The posts already loaded on this page since a moment, for the "Radar" button. Never loads more.
   window.__sbPosts = function (since) {
@@ -155,7 +155,7 @@
       if (!p.date) return;
       var a = p.date.at[0], b = p.date.at[1], wide = b - a;
       if (wide > 86500000) return; // "2w" could be any day of the week
-      var text = said(p).slice(0, 300), key = text + '|' + Math.floor(b / 86400000);
+      var text = said(p, 3000), key = text + '|' + Math.floor(b / 86400000);
       if (!text || noted[key]) return;
       noted[key] = 1;
       var day = wide > 3700000 ? (new Date(a).getHours() === 0 && new Date(a).getMinutes() === 0 ? 'exact' : 'about') : '';

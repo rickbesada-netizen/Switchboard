@@ -92,6 +92,9 @@ class FacebookActivity : AppCompatActivity() {
     private lateinit var collectText: TextView
     private val collected = LinkedHashMap<String, org.json.JSONObject>()
     private var collecting = false
+    private var toSave = ""
+    private val saveCsv = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv")) { save(it) }
+    private val saveJson = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { save(it) }
     private lateinit var filterText: TextView
     private val prefs by lazy { getSharedPreferences("fbfilter", MODE_PRIVATE) }
     private fun filter(): JSONObject? = JSONObject()
@@ -238,7 +241,7 @@ class FacebookActivity : AppCompatActivity() {
     private fun showCollected() {
         val oldest = collected.values.minOfOrNull { it.optLong("time") }
         collectText.text = if (oldest == null) "Scroll down through the group. Posts are noted as they go past." else
-            "${collected.size} ${if (collected.size == 1) "post" else "posts"}, back to ${java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(oldest))}. Keep scrolling, or send."
+            "${collected.size} ${if (collected.size == 1) "post" else "posts"}, back to ${java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(oldest))}. Keep scrolling, or tap Done."
     }
 
     /** Takes what the page has noted so far. The script goes in again each time, as opening another page removes it. */
@@ -259,11 +262,64 @@ class FacebookActivity : AppCompatActivity() {
         }
     }
 
+    /** Newest first. A post noted both cut short and in full counts once, in full. */
+    private fun gathered(): List<org.json.JSONObject> {
+        val kept = ArrayList<org.json.JSONObject>()
+        for (o in collected.values.sortedByDescending { it.getString("text").length }) {
+            val text = o.getString("text").trimEnd('.', '\u2026', ' ')
+            if (kept.none { it.getString("text").startsWith(text) && kotlin.math.abs(it.getLong("time") - o.getLong("time")) < 90_000_000L && (text.length > 40 || it.getString("text") == o.getString("text")) }) kept.add(o)
+        }
+        return kept.sortedByDescending { it.getLong("time") }
+    }
+
     private fun finishCollecting() = drain(false) {
         if (collected.isEmpty()) { toast("No posts noted yet. Scroll through the group first"); return@drain }
+        AlertDialog.Builder(this).setTitle("${gathered().size} posts noted")
+            .setItems(arrayOf("Send to Inspector Radar", "Save as a spreadsheet (CSV)", "Save as JSON")) { _, which ->
+                val name = "group-posts-" + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                try {
+                    when (which) {
+                        0 -> sendCollected()
+                        1 -> { toSave = csv(); saveCsv.launch("$name.csv") }
+                        else -> { toSave = json(); saveJson.launch("$name.json") }
+                    }
+                } catch (_: android.content.ActivityNotFoundException) { toast("This phone has no app for saving files") }
+            }.setNegativeButton("Keep scrolling", null).show()
+    }
+
+    private fun save(uri: Uri?) {
+        if (uri == null) return
+        val text = toSave
+        Thread {
+            val ok = try { contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray()); true } ?: false } catch (_: java.io.IOException) { false } catch (_: SecurityException) { false }
+            runOnUiThread { toast(if (ok) "Saved. You can still send them to Inspector Radar" else "Couldn't save the file") }
+        }.start()
+    }
+
+    /** What is known about when a post was made: its date, its time, and how exact that is. */
+    private fun whenPosted(o: org.json.JSONObject): Triple<String, String, String> {
+        val at = java.util.Date(o.getLong("time"))
+        fun f(p: String) = java.text.SimpleDateFormat(p, java.util.Locale.US).format(at)
+        return when {
+            o.optString("day") == "exact" -> Triple(f("yyyy-MM-dd"), "", "date only")
+            o.optString("day") == "about" -> Triple(f("yyyy-MM-dd"), "", "within a day")
+            o.optBoolean("rough") -> Triple(f("yyyy-MM-dd"), f("HH:mm"), "within an hour")
+            else -> Triple(f("yyyy-MM-dd"), f("HH:mm"), "exact")
+        }
+    }
+
+    private fun csv(): String {
+        // A leading = + - or @ would be run as a formula by a spreadsheet
+        fun cell(v: String) = "\"" + (if (v.isNotEmpty() && v[0] in "=+-@") "'" + v else v).replace("\"", "\"\"") + "\""
+        return "\uFEFFDate,Time,How exact,Post\r\n" + gathered().joinToString("") { o -> val (d, t, e) = whenPosted(o); listOf(d, t, e, o.getString("text")).joinToString(",") { cell(it) } + "\r\n" }
+    }
+
+    private fun json(): String = org.json.JSONArray(gathered().map { o -> val (d, t, e) = whenPosted(o); org.json.JSONObject().put("date", d).put("time", if (t.isEmpty()) org.json.JSONObject.NULL else t).put("exactness", e).put("text", o.getString("text")) }).toString(2)
+
+    private fun sendCollected() {
         val bytes = java.io.ByteArrayOutputStream()
-        java.util.zip.GZIPOutputStream(bytes).use { it.write(org.json.JSONArray(collected.values).toString().toByteArray()) }
-        val count = collected.size
+        java.util.zip.GZIPOutputStream(bytes).use { it.write(org.json.JSONArray(gathered()).toString().toByteArray()) }
+        val count = gathered().size
         try {
             startActivity(Intent("app.inspectorradar.POSTS").setClassName("app.inspectorradar", "app.inspectorradar.MainActivity").putExtra("postsGz", bytes.toByteArray()))
             toast("Sent $count posts to Inspector Radar"); stopCollecting()
@@ -356,7 +412,7 @@ class FacebookActivity : AppCompatActivity() {
         collectStrip = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setBackgroundColor(Color.parseColor("#1d5fc4"))
             addView(collectText, LinearLayout.LayoutParams(0, -2, 1f))
-            for ((label, action) in listOf<Pair<String, () -> Unit>>("Send" to { finishCollecting() }, "Cancel" to { stopCollecting() })) addView(TextView(this@FacebookActivity).apply {
+            for ((label, action) in listOf<Pair<String, () -> Unit>>("Done" to { finishCollecting() }, "Cancel" to { stopCollecting() })) addView(TextView(this@FacebookActivity).apply {
                 text = label; textSize = 15f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD); setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
                 setOnClickListener { action() }
             })
