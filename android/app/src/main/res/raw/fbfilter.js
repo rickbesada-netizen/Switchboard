@@ -146,5 +146,24 @@
     });
     return out.slice(0, 100);
   };
+  // Collecting older posts: notes each post that the person scrolls past. It never scrolls or loads anything itself.
+  var bag = null, noted = {};
+  function note() {
+    if (!bag) return;
+    var now = Date.now();
+    posts(now).forEach(function (p) {
+      if (!p.date) return;
+      var a = p.date.at[0], b = p.date.at[1], wide = b - a;
+      if (wide > 86500000) return; // "2w" could be any day of the week
+      var text = said(p).slice(0, 300), key = text + '|' + Math.floor(b / 86400000);
+      if (!text || noted[key]) return;
+      noted[key] = 1;
+      var day = wide > 3700000 ? (new Date(a).getHours() === 0 && new Date(a).getMinutes() === 0 ? 'exact' : 'about') : '';
+      bag.push({ text: text, time: Math.min(now, Math.round(day === 'exact' ? b : wide > 120000 ? (a + b) / 2 : b)), rough: wide > 120000, day: day });
+    });
+  }
+  window.__sbCollect = function (on) { if (on && !bag) { bag = []; noted = {}; } if (!on) bag = null; };
+  window.__sbDrain = function () { note(); var out = bag || []; if (bag) bag = []; return JSON.stringify(out); };
+  setInterval(note, 400);
   setInterval(run, 600);
 })();

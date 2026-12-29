@@ -88,6 +88,10 @@ class FacebookActivity : AppCompatActivity() {
     private lateinit var filterButton: TextView
     private lateinit var radarButton: TextView
     private lateinit var filterStrip: LinearLayout
+    private lateinit var collectStrip: LinearLayout
+    private lateinit var collectText: TextView
+    private val collected = LinkedHashMap<String, org.json.JSONObject>()
+    private var collecting = false
     private lateinit var filterText: TextView
     private val prefs by lazy { getSharedPreferences("fbfilter", MODE_PRIVATE) }
     private fun filter(): JSONObject? = JSONObject()
@@ -210,6 +214,62 @@ class FacebookActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun askRadar() {
+        if (openGroup() == null || !FacebookRules.isFacebook(web.url)) { toast("Open the group first"); return }
+        if (collecting) { finishCollecting(); return }
+        AlertDialog.Builder(this).setTitle("Send to Inspector Radar")
+            .setItems(arrayOf("Today's posts", "Older posts: I'll scroll back through them")) { _, which -> if (which == 0) sendToRadar() else startCollecting() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** Notes the posts the person scrolls past, until they tap Send. Nothing is loaded that they didn't scroll to. */
+    private fun startCollecting() {
+        collected.clear(); collecting = true; collectStrip.visibility = View.VISIBLE
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showCollected(); drain(true)
+    }
+
+    private fun stopCollecting() {
+        collecting = false; collected.clear(); collectStrip.visibility = View.GONE
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        web.evaluateJavascript("window.__sbCollect && __sbCollect(false)", null)
+    }
+
+    private fun showCollected() {
+        val oldest = collected.values.minOfOrNull { it.optLong("time") }
+        collectText.text = if (oldest == null) "Scroll down through the group. Posts are noted as they go past." else
+            "${collected.size} ${if (collected.size == 1) "post" else "posts"}, back to ${java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(oldest))}. Keep scrolling, or send."
+    }
+
+    /** Takes what the page has noted so far. The script goes in again each time, as opening another page removes it. */
+    private fun drain(again: Boolean, then: () -> Unit = {}) {
+        if (isDestroyed || !collecting) return
+        val next = { if (again) web.postDelayed({ drain(true) }, 1500); then() }
+        if (openGroup() == null || !FacebookRules.isFacebook(web.url)) { next(); return }
+        web.evaluateJavascript("$filterScript\n;__sbCollect(true);__sbDrain();") { r ->
+            try {
+                val list = org.json.JSONArray(org.json.JSONTokener(r ?: "").nextValue() as? String ?: "[]")
+                for (i in 0 until list.length()) {
+                    val o = list.getJSONObject(i)
+                    if (collected.size < 3000) collected.putIfAbsent(o.getString("text") + "|" + o.getLong("time") / 86_400_000L, o)
+                }
+            } catch (_: org.json.JSONException) {}
+            if (collecting) showCollected()
+            next()
+        }
+    }
+
+    private fun finishCollecting() = drain(false) {
+        if (collected.isEmpty()) { toast("No posts noted yet. Scroll through the group first"); return@drain }
+        val bytes = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bytes).use { it.write(org.json.JSONArray(collected.values).toString().toByteArray()) }
+        val count = collected.size
+        try {
+            startActivity(Intent("app.inspectorradar.POSTS").setClassName("app.inspectorradar", "app.inspectorradar.MainActivity").putExtra("postsGz", bytes.toByteArray()))
+            toast("Sent $count posts to Inspector Radar"); stopCollecting()
+        } catch (_: android.content.ActivityNotFoundException) { toast("Install or update Inspector Radar first") }
+    }
+
     /** Hands today's posts that are loaded in the open group to the Inspector Radar app. Only ever runs on a tap. */
     private fun sendToRadar() {
         if (openGroup() == null || !FacebookRules.isFacebook(web.url)) { toast("Open the group first"); return }
@@ -230,6 +290,7 @@ class FacebookActivity : AppCompatActivity() {
     private fun paint() {
         filterButton.visibility = if (tab == "groups") View.VISIBLE else View.GONE
         radarButton.visibility = filterButton.visibility
+        if (tab != "groups" && collecting) stopCollecting()
         for ((name, b) in buttons) {
             val on = name == tab
             b.setTextColor(Color.parseColor(if (on) "#ffffff" else "#8b93a7"))
@@ -273,7 +334,7 @@ class FacebookActivity : AppCompatActivity() {
         button("✕", "Back to Switchboard", 0f) { finish() }
         for ((name, label) in TABS) buttons[name] = button(label, label, 1f) { open(name) }
         filterButton = button("🔍", "Filter group posts", 0f) { editFilter() }
-        radarButton = button("📍", "Send to Inspector Radar", 0f) { sendToRadar() }
+        radarButton = button("📍", "Send to Inspector Radar", 0f) { askRadar() }
         button("⋮", "Log out of Facebook", 0f) { askLogout() }
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         web = WebView(this)
@@ -291,6 +352,16 @@ class FacebookActivity : AppCompatActivity() {
             })
         }
         root.addView(filterStrip, LinearLayout.LayoutParams(-1, -2))
+        collectText = TextView(this).apply { textSize = 13f; setTextColor(Color.WHITE); setPadding((14 * dp).toInt(), (8 * dp).toInt(), 0, (8 * dp).toInt()) }
+        collectStrip = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setBackgroundColor(Color.parseColor("#1d5fc4"))
+            addView(collectText, LinearLayout.LayoutParams(0, -2, 1f))
+            for ((label, action) in listOf<Pair<String, () -> Unit>>("Send" to { finishCollecting() }, "Cancel" to { stopCollecting() })) addView(TextView(this@FacebookActivity).apply {
+                text = label; textSize = 15f; setTextColor(Color.WHITE); setTypeface(null, android.graphics.Typeface.BOLD); setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
+                setOnClickListener { action() }
+            })
+        }
+        root.addView(collectStrip, LinearLayout.LayoutParams(-1, -2))
         root.addView(progress, LinearLayout.LayoutParams(-1, (3 * dp).toInt()))
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
