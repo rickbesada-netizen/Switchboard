@@ -96,7 +96,7 @@
     if (at === null) return null;
     const s = fold(label).replace(/[^\x20-\x7e]/g, ' ').trim();
     const x = /^(?:\d{1,3}|an?) ?([a-z]+)( ago)?$/.exec(s);
-    if (x) return [at - UNIT[/^mo/.test(x[1]) ? 'mo' : x[1][0]], at];
+    if (x && !/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(x[1])) return [at - UNIT[/^mo/.test(x[1]) ? 'mo' : x[1][0]], at];
     if (/:\d{2}/.test(s) || /now$/.test(s)) return [at, at + 59999];
     return [new Date(at).setHours(0, 0, 0, 0), new Date(at).setHours(23, 59, 59, 999)]; // only a date
   }
