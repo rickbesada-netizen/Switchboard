@@ -254,7 +254,7 @@ class FacebookActivity : AppCompatActivity() {
                 val list = org.json.JSONArray(org.json.JSONTokener(r ?: "").nextValue() as? String ?: "[]")
                 for (i in 0 until list.length()) {
                     val o = list.getJSONObject(i)
-                    if (collected.size < 3000) collected.putIfAbsent(o.getString("text") + "|" + o.getLong("time") / 86_400_000L, o)
+                    if (collected.size < 3000) collected.putIfAbsent(o.getString("text") + "|" + o.optString("day") + "|" + o.getLong("time") / (if (o.optString("day").isEmpty()) 3_600_000L else 86_400_000L), o)
                 }
             } catch (_: org.json.JSONException) {}
             if (collecting) showCollected()
@@ -262,12 +262,21 @@ class FacebookActivity : AppCompatActivity() {
         }
     }
 
+    /** How far out a post's time could be, either way, in milliseconds. */
+    private fun slack(o: org.json.JSONObject) = when (o.optString("day")) { "week" -> 302_400_000L; "" -> if (o.optBoolean("rough")) 1_800_000L else 300_000L; else -> 43_200_000L }
+
+    /** Whether two notes could be of one post. Just under the full reach for vague ones, as "1d" and "2d" touch but never overlap. */
+    private fun sameTime(a: org.json.JSONObject, b: org.json.JSONObject): Boolean {
+        val reach = slack(a) + slack(b)
+        return kotlin.math.abs(a.getLong("time") - b.getLong("time")) <= if (minOf(slack(a), slack(b)) > 3_600_000L) reach / 10 * 9 else reach
+    }
+
     /** Newest first. A post noted both cut short and in full counts once, in full. */
     private fun gathered(): List<org.json.JSONObject> {
         val kept = ArrayList<org.json.JSONObject>()
-        for (o in collected.values.sortedByDescending { it.getString("text").length }) {
+        for (o in collected.values.sortedWith(compareByDescending<org.json.JSONObject> { it.getString("text").length }.thenBy { slack(it) })) {
             val text = o.getString("text").trimEnd('.', '\u2026', ' ')
-            if (kept.none { it.getString("text").startsWith(text) && kotlin.math.abs(it.getLong("time") - o.getLong("time")) < 90_000_000L && (text.length > 40 || it.getString("text") == o.getString("text")) }) kept.add(o)
+            if (kept.none { it.getString("text").startsWith(text) && sameTime(it, o) && (text.length > 40 || it.getString("text") == o.getString("text")) }) kept.add(o)
         }
         return kept.sortedByDescending { it.getLong("time") }
     }
@@ -302,6 +311,7 @@ class FacebookActivity : AppCompatActivity() {
         fun f(p: String) = java.text.SimpleDateFormat(p, java.util.Locale.US).format(at)
         return when {
             o.optString("day") == "exact" -> Triple(f("yyyy-MM-dd"), "", "date only")
+            o.optString("day") == "week" -> Triple(f("yyyy-MM-dd"), "", "within 4 days")
             o.optString("day") == "about" -> Triple(f("yyyy-MM-dd"), "", "within a day")
             o.optBoolean("rough") -> Triple(f("yyyy-MM-dd"), f("HH:mm"), "within an hour")
             else -> Triple(f("yyyy-MM-dd"), f("HH:mm"), "exact")

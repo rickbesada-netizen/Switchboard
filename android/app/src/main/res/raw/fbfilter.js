@@ -154,11 +154,11 @@
     posts(now).forEach(function (p) {
       if (!p.date) return;
       var a = p.date.at[0], b = p.date.at[1], wide = b - a;
-      if (wide > 86500000) return; // "2w" could be any day of the week
-      var text = said(p, 3000), key = text + '|' + Math.floor(b / 86400000);
+      if (wide > 605000000) return; // "2mo" says too little; "2w" at least gives the week
+      var text = said(p, 3000), key = text + '|' + wide + '|' + Math.floor(b / (wide > 3700000 ? 86400000 : 3600000));
       if (!text || noted[key]) return;
       noted[key] = 1;
-      var day = wide > 3700000 ? (new Date(a).getHours() === 0 && new Date(a).getMinutes() === 0 ? 'exact' : 'about') : '';
+      var day = wide > 86500000 ? 'week' : wide > 3700000 ? (new Date(a).getHours() === 0 && new Date(a).getMinutes() === 0 ? 'exact' : 'about') : '';
       bag.push({ text: text, time: Math.min(now, Math.round(day === 'exact' ? b : wide > 120000 ? (a + b) / 2 : b)), rough: wide > 120000, day: day });
     });
   }
