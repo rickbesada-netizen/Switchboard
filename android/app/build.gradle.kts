@@ -16,12 +16,9 @@ android {
         targetSdk = 35
         versionCode = vCode
         versionName = vName
-<<<<<<< HEAD
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-=======
         // The photo reader brings a library for each kind of processor. Phones only need these two.
         ndk { abiFilters += (project.findProperty("abis") as String? ?: "arm64-v8a,armeabi-v7a").split(",") }
->>>>>>> main
     }
 
     signingConfigs {
@@ -54,11 +51,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-<<<<<<< HEAD
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
-=======
-    implementation("com.google.mlkit:text-recognition:16.0.1")
->>>>>>> main
 }
