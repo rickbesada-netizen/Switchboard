@@ -3,8 +3,6 @@ package com.switchboard.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import com.google.android.gms.common.moduleinstall.ModuleInstall
-import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.MlKit
 import com.google.mlkit.vision.common.InputImage
@@ -23,14 +21,8 @@ object PhotoText {
     private val http by lazy { okhttp3.OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build() }
     private val reader by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
-    /** The reader is a part of Google Play services that the phone fetches once. Asks for it early, so it's there when needed. */
-    fun prepare(context: Context) {
-        try {
-            // Google starts this by itself only in an app's main process, and Facebook runs in its own.
-            MlKit.initialize(context.applicationContext)
-            ModuleInstall.getClient(context).installModules(ModuleInstallRequest.newBuilder().addApi(reader).build())
-        } catch (_: Exception) {} catch (_: LinkageError) {}
-    }
+    /** Google starts its reader by itself only in an app's main process, and Facebook runs in its own. */
+    fun prepare(context: Context) { try { MlKit.initialize(context.applicationContext) } catch (_: Exception) {} catch (_: LinkageError) {} }
 
     /** The lines of text in a picture, joined by " / ". Empty if there are none or they can't be read. */
     fun read(picture: Bitmap): String = try {
