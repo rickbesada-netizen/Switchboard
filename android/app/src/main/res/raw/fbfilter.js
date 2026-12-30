@@ -134,6 +134,22 @@
     });
     return out.join(' ').replace(/[\s.\u2026]*see (more|less)$/i, '').slice(0, most || 500);
   }
+  // The post's first photo: the address of the picture and Facebook's own description of it.
+  function photo(p) {
+    var date = p.date.node, hit = null;
+    p.els.forEach(function (el) {
+      if (hit) return;
+      Array.prototype.some.call(el.querySelectorAll('img'), function (i) {
+        var src = i.currentSrc || i.src || '', own = i.closest('[role=article]');
+        if (!/^https:/.test(src) || i.getBoundingClientRect().width < 160 || (own && own !== el && el.contains(own)) || !(date.compareDocumentPosition(i) & 4)) return false;
+        var box = i.closest('[aria-label]'), said = i.alt || (box && el.contains(box) && box.getAttribute('aria-label')) || '';
+        hit = { img: src }; if (/text/i.test(said)) hit.alt = said.slice(0, 400);
+        return true;
+      });
+    });
+    return hit;
+  }
+  function withPhoto(o, ph) { if (ph) for (var k in ph) o[k] = ph[k]; return o; }
   // The posts already loaded on this page since a moment, for the "Radar" button. Never loads more.
   window.__sbPosts = function (since) {
     var now = Date.now(), out = [];
@@ -142,7 +158,7 @@
       var a = p.date.at[0], b = p.date.at[1], rough = b - a > 120000;
       if (b - a > 3700000 || b < since) return; // only a date, or too old
       var text = said(p);
-      if (text) out.push({ text: text, time: Math.min(now, Math.round(rough ? Math.max(since, (a + b) / 2) : b)), rough: rough });
+      if (text) out.push(withPhoto({ text: text, time: Math.min(now, Math.round(rough ? Math.max(since, (a + b) / 2) : b)), rough: rough }, photo(p)));
     });
     return out.slice(0, 100);
   };
@@ -156,10 +172,11 @@
       var a = p.date.at[0], b = p.date.at[1], wide = b - a;
       if (wide > 605000000) return; // "2mo" says too little; "2w" at least gives the week
       var text = said(p, 3000), key = text + '|' + wide + '|' + Math.floor(b / (wide > 3700000 ? 86400000 : 3600000));
-      if (!text || noted[key]) return;
-      noted[key] = 1;
+      if (!text || noted[key] === 2) return;
+      var ph = photo(p); if (noted[key] && !ph) return; // again only once its photo has loaded
+      noted[key] = ph ? 2 : 1;
       var day = wide > 86500000 ? 'week' : wide > 3700000 ? (new Date(a).getHours() === 0 && new Date(a).getMinutes() === 0 ? 'exact' : 'about') : '';
-      bag.push({ text: text, time: Math.min(now, Math.round(day === 'exact' ? b : wide > 120000 ? (a + b) / 2 : b)), rough: wide > 120000, day: day });
+      bag.push(withPhoto({ text: text, time: Math.min(now, Math.round(day === 'exact' ? b : wide > 120000 ? (a + b) / 2 : b)), rough: wide > 120000, day: day }, ph));
     });
   }
   window.__sbCollect = function (on) { if (on && !bag) { bag = []; noted = {}; } if (!on) bag = null; };

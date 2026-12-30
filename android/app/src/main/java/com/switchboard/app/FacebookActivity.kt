@@ -219,6 +219,7 @@ class FacebookActivity : AppCompatActivity() {
 
     private fun askRadar() {
         if (openGroup() == null || !FacebookRules.isFacebook(web.url)) { toast("Open the group first"); return }
+        PhotoText.prepare(this)
         if (collecting) { finishCollecting(); return }
         AlertDialog.Builder(this).setTitle("Send to Inspector Radar")
             .setItems(arrayOf("Today's posts", "Older posts: I'll scroll back through them")) { _, which -> if (which == 0) sendToRadar() else startCollecting() }
@@ -254,7 +255,9 @@ class FacebookActivity : AppCompatActivity() {
                 val list = org.json.JSONArray(org.json.JSONTokener(r ?: "").nextValue() as? String ?: "[]")
                 for (i in 0 until list.length()) {
                     val o = list.getJSONObject(i)
-                    if (collected.size < 3000) collected.putIfAbsent(o.getString("text") + "|" + o.optString("day") + "|" + o.getLong("time") / (if (o.optString("day").isEmpty()) 3_600_000L else 86_400_000L), o)
+                    val key = o.getString("text") + "|" + o.optString("day") + "|" + o.getLong("time") / (if (o.optString("day").isEmpty()) 3_600_000L else 86_400_000L)
+                    val had = collected[key] // a post's photo often loads after its words
+                    if (had == null) { if (collected.size < 3000) collected[key] = o } else for (k in arrayOf("img", "alt")) if (!had.has(k) && o.has(k)) had.put(k, o.get(k))
                 }
             } catch (_: org.json.JSONException) {}
             if (collecting) showCollected()
@@ -326,10 +329,17 @@ class FacebookActivity : AppCompatActivity() {
 
     private fun json(): String = org.json.JSONArray(gathered().map { o -> val (d, t, e) = whenPosted(o); org.json.JSONObject().put("date", d).put("time", if (t.isEmpty()) org.json.JSONObject.NULL else t).put("exactness", e).put("text", o.getString("text")) }).toString(2)
 
-    private fun sendCollected() {
+    /** Reads the signs in the posts' photos, off the main thread, and then carries on. */
+    private fun withPhotos(posts: org.json.JSONArray, seconds: Long, most: Int, then: (org.json.JSONArray) -> Unit) {
+        if ((0 until posts.length()).any { posts.getJSONObject(it).has("img") }) toast("Reading the signs in the photos\u2026")
+        Thread { PhotoText.addTo(posts, seconds, most); runOnUiThread { if (!isDestroyed) then(posts) } }.start()
+    }
+
+    // Copies, so the noted posts still have their photos if sending fails.
+    private fun sendCollected() = withPhotos(org.json.JSONArray(org.json.JSONArray(gathered()).toString()), 60, 200) { posts ->
         val bytes = java.io.ByteArrayOutputStream()
-        java.util.zip.GZIPOutputStream(bytes).use { it.write(org.json.JSONArray(gathered()).toString().toByteArray()) }
-        val count = gathered().size
+        java.util.zip.GZIPOutputStream(bytes).use { it.write(posts.toString().toByteArray()) }
+        val count = posts.length()
         try {
             startActivity(Intent("app.inspectorradar.POSTS").setClassName("app.inspectorradar", "app.inspectorradar.MainActivity").putExtra("postsGz", bytes.toByteArray()))
             toast("Sent $count posts to Inspector Radar"); stopCollecting()
@@ -346,10 +356,12 @@ class FacebookActivity : AppCompatActivity() {
             val posts = try { org.json.JSONTokener(r ?: "").nextValue() as? String } catch (_: org.json.JSONException) { null }
             val count = try { org.json.JSONArray(posts ?: "[]").length() } catch (_: org.json.JSONException) { 0 }
             if (count == 0) { toast("No posts from today on this page. Scroll down to load some, then try again"); return@evaluateJavascript }
-            try {
-                startActivity(Intent("app.inspectorradar.POSTS").setClassName("app.inspectorradar", "app.inspectorradar.MainActivity").putExtra("posts", posts))
-                toast("Sent $count ${if (count == 1) "post" else "posts"} to Inspector Radar")
-            } catch (_: android.content.ActivityNotFoundException) { toast("Install or update Inspector Radar first") }
+            withPhotos(org.json.JSONArray(posts), 20, 60) { ready ->
+                try {
+                    startActivity(Intent("app.inspectorradar.POSTS").setClassName("app.inspectorradar", "app.inspectorradar.MainActivity").putExtra("posts", ready.toString()))
+                    toast("Sent $count ${if (count == 1) "post" else "posts"} to Inspector Radar")
+                } catch (_: android.content.ActivityNotFoundException) { toast("Install or update Inspector Radar first") }
+            }
         }
     }
 
